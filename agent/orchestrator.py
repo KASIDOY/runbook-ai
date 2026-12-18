@@ -59,6 +59,18 @@ class ConditionAnalystSubagent:
             raise PermissionError("Verified User Auth caller_email is required.")
         readings = self._repo.get_readings(machine_id=machine_id)
         findings = evaluate_batch(readings)
+        for kf in self._repo.get_kpi_findings(machine_id=machine_id):
+            findings.append(
+                AnomalyFinding(
+                    machine_id=kf.machine_id,
+                    metric=f"{kf.variable} ({kf.units})" if kf.units else kf.variable,
+                    observed_value=kf.latest_value,
+                    warning_limit=round(kf.baseline_mean + 2.0 * kf.baseline_std, 3),
+                    critical_limit=round(kf.baseline_mean + 3.0 * kf.baseline_std, 3),
+                    severity=kf.severity,
+                    source_citation=kf.source_citation,
+                )
+            )
         # Point 2: Screen serialized tool output for Indirect PIJ
         after_tool_callback(json.dumps([f.model_dump(mode="json") for f in findings]))
         return findings

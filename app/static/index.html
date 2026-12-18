@@ -1,0 +1,710 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>svc-04-runbook-ai — Machine Performance Monitoring Assistant</title>
+  <style>
+    :root {
+      --bg: #f8f9fa;
+      --panel: #ffffff;
+      --panel-2: #f1f3f4;
+      --border: #dadce0;
+      --text: #202124;
+      --muted: #5f6368;
+      --blue: #1a73e8;
+      --blue-hover: #1557b0;
+      --blue-soft: #e8f0fe;
+      --green: #1e8e3e;
+      --green-soft: #e6f4ea;
+      --amber: #b06000;
+      --amber-soft: #fef7e0;
+      --red: #d93025;
+      --red-soft: #fce8e6;
+      --purple: #7627bb;
+      --shadow: 0 1px 2px rgba(60, 64, 67, 0.12), 0 1px 3px 1px rgba(60, 64, 67, 0.06);
+    }
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: var(--bg);
+      color: var(--text);
+      font-family: 'Google Sans', 'Roboto', 'Segoe UI', system-ui, -apple-system, sans-serif;
+      line-height: 1.5;
+      padding: 0 0 32px 0;
+    }
+    .g-bar {
+      height: 4px;
+      background: linear-gradient(90deg, #4285f4 0% 25%, #ea4335 25% 50%, #fbbc04 50% 75%, #34a853 75% 100%);
+    }
+    .topbar {
+      background: var(--panel);
+      border-bottom: 1px solid var(--border);
+      padding: 14px 24px;
+      margin-bottom: 20px;
+    }
+    .wrap { max-width: 1380px; margin: 0 auto; padding: 0 20px; }
+    header {
+      max-width: 1380px; margin: 0 auto;
+      display: flex; flex-wrap: wrap; gap: 12px;
+      align-items: center; justify-content: space-between;
+    }
+    .brand { display: flex; align-items: center; gap: 12px; }
+    .dot {
+      width: 11px; height: 11px; border-radius: 50%;
+      background: var(--green); box-shadow: 0 0 0 4px var(--green-soft);
+    }
+    .dot.degraded { background: var(--red); box-shadow: 0 0 0 4px var(--red-soft); }
+    h1 { font-size: 20px; font-weight: 600; color: var(--text); letter-spacing: -0.01em; }
+    .sub { font-size: 12px; color: var(--muted); }
+    .badges { display: flex; gap: 8px; flex-wrap: wrap; align-items: center; }
+    .pill {
+      font-size: 11.5px; padding: 4px 12px; border-radius: 999px;
+      background: var(--blue-soft); border: 1px solid #d2e3fc; color: #174ea6;
+      font-weight: 500;
+    }
+    .pill.ok { background: var(--green-soft); border-color: #ceead6; color: #137333; }
+    .pill.rose { background: var(--red-soft); border-color: #fad2cf; color: #c5221f; }
+    .grid-4 {
+      display: grid; grid-template-columns: repeat(4, 1fr); gap: 16px; margin-bottom: 18px;
+    }
+    .grid-main {
+      display: grid; grid-template-columns: 1.35fr 1fr; gap: 18px;
+    }
+    @media (max-width: 1024px) {
+      .grid-4 { grid-template-columns: repeat(2, 1fr); }
+      .grid-main { grid-template-columns: 1fr; }
+    }
+    .card {
+      background: var(--panel); border: 1px solid var(--border);
+      border-radius: 12px; padding: 18px; box-shadow: var(--shadow);
+    }
+    .kpi-label { font-size: 12px; color: var(--muted); font-weight: 500; }
+    .kpi-val { font-size: 28px; font-weight: 600; margin-top: 6px; }
+    .kpi-val.cyan { color: var(--blue); }
+    .kpi-val.rose { color: var(--red); }
+    .kpi-val.amber { color: var(--amber); }
+    .kpi-val.emerald { color: var(--green); }
+    h2 {
+      font-size: 15px; font-weight: 600; color: var(--text);
+      margin-bottom: 12px; display: flex; align-items: center; justify-content: space-between;
+      gap: 10px;
+    }
+    .upload-zone {
+      border: 1.5px dashed #8ab4f8; border-radius: 12px;
+      padding: 20px; text-align: center; background: #f8fbff;
+      transition: border-color .2s, background .2s; cursor: pointer;
+    }
+    .upload-zone:hover, .upload-zone.drag {
+      border-color: var(--blue); background: var(--blue-soft);
+    }
+    .upload-zone p { font-size: 13.5px; color: var(--text); }
+    .upload-zone small { font-size: 11.5px; color: var(--muted); display: block; margin-top: 4px; }
+    .row { display: flex; gap: 8px; align-items: center; flex-wrap: wrap; }
+    .btn {
+      background: var(--blue); color: #ffffff; border: none; border-radius: 999px;
+      padding: 8px 18px; font-size: 13px; font-weight: 500; cursor: pointer;
+      transition: background .15s, box-shadow .15s;
+    }
+    .btn:hover { background: var(--blue-hover); box-shadow: 0 1px 3px rgba(26,115,232,.35); }
+    .btn.secondary {
+      background: #ffffff; color: var(--blue); border: 1px solid var(--border);
+      padding: 7px 14px; font-size: 12.5px;
+    }
+    .btn.secondary:hover { background: var(--blue-soft); border-color: #aecbfa; box-shadow: none; }
+    .btn.danger { background: var(--red); }
+    .btn.danger:hover { background: #b31412; }
+    .btn:disabled { opacity: .5; cursor: not-allowed; }
+    select, input, textarea {
+      background: #ffffff; color: var(--text); border: 1px solid var(--border);
+      border-radius: 8px; padding: 8px 12px; font-size: 13px; outline: none;
+    }
+    select:focus, input:focus, textarea:focus {
+      border-color: var(--blue); box-shadow: 0 0 0 2px rgba(26,115,232,.18);
+    }
+    .banner {
+      padding: 10px 14px; border-radius: 8px; font-size: 12.5px; margin-top: 10px; display: none;
+    }
+    .banner.show { display: block; }
+    .banner.ok { background: var(--green-soft); border: 1px solid #ceead6; color: #137333; }
+    .banner.err { background: var(--red-soft); border: 1px solid #fad2cf; color: #c5221f; }
+    .table-wrap { overflow-x: auto; max-height: 290px; overflow-y: auto; }
+    table { width: 100%; border-collapse: collapse; font-size: 12.5px; }
+    th, td { padding: 10px 10px; text-align: left; border-bottom: 1px solid #e8eaed; }
+    th {
+      color: var(--muted); font-weight: 600; font-size: 11.5px;
+      position: sticky; top: 0; background: #f8f9fa;
+    }
+    tr:hover td { background: #f8f9fa; }
+    .sev {
+      font-size: 11px; font-weight: 600; padding: 3px 10px; border-radius: 999px;
+      display: inline-block;
+    }
+    .sev.CRITICAL { background: var(--red-soft); color: #c5221f; border: 1px solid #fad2cf; }
+    .sev.WARNING { background: var(--amber-soft); color: #b06000; border: 1px solid #fde293; }
+    .sev.NORMAL { background: var(--green-soft); color: #137333; border: 1px solid #ceead6; }
+    .chart-box {
+      background: #f8f9fa; border: 1px solid #e8eaed; border-radius: 10px;
+      padding: 12px; margin-top: 10px;
+    }
+    .chat-log {
+      background: #f8f9fa; border: 1px solid #e8eaed; border-radius: 12px;
+      padding: 14px; height: 370px; overflow-y: auto; margin-bottom: 12px;
+      display: flex; flex-direction: column; gap: 10px;
+    }
+    .msg {
+      padding: 10px 14px; border-radius: 16px; font-size: 13px;
+      white-space: pre-wrap; word-break: break-word; max-width: 92%;
+    }
+    .msg.user {
+      align-self: flex-end; background: var(--blue-soft);
+      color: #174ea6; border: 1px solid #d2e3fc; border-bottom-right-radius: 4px;
+    }
+    .msg.bot {
+      align-self: flex-start; background: #ffffff;
+      color: var(--text); border: 1px solid var(--border); border-bottom-left-radius: 4px;
+    }
+    .cite {
+      margin-top: 6px; font-size: 11px; color: var(--purple);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace;
+    }
+    .modal-backdrop {
+      position: fixed; inset: 0; background: rgba(32, 33, 36, 0.45);
+      display: none; align-items: center; justify-content: center; z-index: 50;
+    }
+    .modal-backdrop.open { display: flex; }
+    .modal {
+      background: #ffffff; border: 1px solid var(--border); border-radius: 16px;
+      padding: 24px; width: 480px; max-width: 92vw;
+      box-shadow: 0 8px 28px rgba(60, 64, 67, 0.25);
+    }
+    .modal h3 { color: var(--red); font-size: 16px; font-weight: 600; margin-bottom: 10px; }
+    .modal .meta {
+      background: #f8f9fa; border: 1px solid #e8eaed; border-radius: 8px;
+      padding: 12px; font-size: 12px; color: var(--text);
+      font-family: ui-monospace, SFMono-Regular, Menlo, monospace; margin-bottom: 12px;
+    }
+    .stack { display: flex; flex-direction: column; gap: 16px; }
+  </style>
+</head>
+<body>
+  <div class="g-bar"></div>
+  <div class="topbar">
+    <header>
+      <div class="brand">
+        <div id="healthDot" class="dot"></div>
+        <div>
+          <h1>Machine Performance Monitoring Assistant</h1>
+          <div class="sub">svc-04-runbook-ai · Google Cloud ai-sdlc-demo-517710 (asia-southeast1) · WAF &amp; SAIF 2.0 Governed</div>
+        </div>
+      </div>
+      <div class="badges">
+        <span id="healthBadge" class="pill ok">/healthz: checking...</span>
+        <span class="pill">IAP: group-demo-04@pantana.altostrat.com</span>
+        <span class="pill rose">SAIF 2.0 4-Point Guardrails</span>
+      </div>
+    </header>
+  </div>
+  <div class="wrap">
+
+    <div class="grid-4">
+      <div class="card">
+        <div class="kpi-label">Monitored Machines</div>
+        <div id="statMachines" class="kpi-val cyan">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Critical Anomalies</div>
+        <div id="statCritical" class="kpi-val rose">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">Warnings</div>
+        <div id="statWarning" class="kpi-val amber">0</div>
+      </div>
+      <div class="card">
+        <div class="kpi-label">HITL Approved Tickets</div>
+        <div id="statTickets" class="kpi-val emerald">0</div>
+      </div>
+    </div>
+
+    <div class="grid-main">
+      <!-- LEFT COLUMN: Excel Upload + Anomalies + Trend Chart -->
+      <div class="stack">
+        <div class="card">
+          <h2>
+            <span>1. Excel Workbook Ingestion (.xlsx)</span>
+            <span class="sub">Supports Wide KPI Matrix (K1852) &amp; Standard telemetry/runbooks</span>
+          </h2>
+          <div id="dropZone" class="upload-zone">
+            <input id="fileInput" type="file" accept=".xlsx" style="display:none" />
+            <p>Drop your plant <strong>.xlsx</strong> file here or click to browse</p>
+            <small>Strict static-values mode (SAIF-PIJ formula &amp; prompt-injection blocking, max 20 MB)</small>
+          </div>
+          <div id="uploadBanner" class="banner"></div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>2. Detected Machine Anomalies</span>
+            <select id="machineFilter" style="min-width:150px">
+              <option value="">All Machines</option>
+            </select>
+          </h2>
+          <div class="table-wrap">
+            <table>
+              <thead>
+                <tr>
+                  <th>Machine</th>
+                  <th>Variable / Metric</th>
+                  <th>Observed</th>
+                  <th>Baseline / Limit</th>
+                  <th>Severity</th>
+                  <th>Source Citation</th>
+                </tr>
+              </thead>
+              <tbody id="anomalyBody">
+                <tr><td colspan="6" style="color:var(--muted);text-align:center;padding:20px;">Upload an Excel (.xlsx) workbook to detect abnormal machine conditions.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2>
+            <span>3. KPI Time-Series Trend &amp; Data Cleansing (Last 60 Readings)</span>
+            <select id="seriesSelect" style="max-width:340px">
+              <option value="">Select KPI variable...</option>
+            </select>
+          </h2>
+          <div id="cleansingBar" class="row" style="margin-bottom:8px;display:none;">
+            <span id="stateTag" class="pill ok">State: RUNNING</span>
+            <span id="cleanRunning" class="pill">Running: 0</span>
+            <span id="cleanShutdown" class="pill" style="background:#f1f3f4;color:#5f6368;border-color:#dadce0">Shutdown (Speed=0): 0</span>
+            <span id="cleanOutliers" class="pill" style="background:#fef7e0;color:#b06000;border-color:#fde293">Cleansed Outliers: 0</span>
+          </div>
+          <div class="chart-box">
+            <svg id="trendSvg" viewBox="0 0 680 180" style="width:100%;height:180px;display:block">
+              <text x="340" y="95" text-anchor="middle" fill="#64748b" font-size="12">Upload a Wide KPI workbook (e.g. K1852) to plot variable trends</text>
+            </svg>
+            <div id="chartMeta" class="sub" style="margin-top:6px;"></div>
+          </div>
+        </div>
+      </div>
+
+      <!-- RIGHT COLUMN: AI Runbook Assistant + Tickets -->
+      <div class="stack">
+        <div class="card">
+          <h2>
+            <span>4. AI Runbook Assistant (SSE Stream)</span>
+            <span class="sub">Read-Only Analyst + HITL Ticket Gate</span>
+          </h2>
+          <div class="row" style="margin-bottom:10px;">
+            <select id="intentSelect" style="flex:1">
+              <option value="ANOMALY_DIAGNOSIS">ANOMALY_DIAGNOSIS</option>
+              <option value="RUNBOOK_RECOMMENDATION">RUNBOOK_RECOMMENDATION</option>
+              <option value="CREATE_MAINTENANCE_TICKET">CREATE_MAINTENANCE_TICKET (HITL)</option>
+              <option value="INGEST_STATUS">INGEST_STATUS</option>
+            </select>
+            <select id="chatMachine" style="min-width:130px">
+              <option value="">All Machines</option>
+            </select>
+          </div>
+
+          <div id="chatLog" class="chat-log">
+            <div class="msg bot">Ready. Upload your machine KPI Excel (.xlsx) file on the left, then ask me to diagnose anomalies, recommend runbook steps, or draft a HITL-gated maintenance ticket.</div>
+          </div>
+
+          <div class="row" style="margin-bottom:8px;">
+            <button class="btn secondary" onclick="quickAsk('ANOMALY_DIAGNOSIS', 'Detect abnormal conditions and summarize critical findings')">Diagnose Anomalies</button>
+            <button class="btn secondary" onclick="quickAsk('RUNBOOK_RECOMMENDATION', 'Recommend runbook steps for Polytropic Efficiency drop and high Outlet Temperature')">Recommend Runbook</button>
+            <button class="btn secondary" onclick="quickAsk('CREATE_MAINTENANCE_TICKET', 'Draft a maintenance ticket for the detected anomalies')">Draft Ticket (HITL)</button>
+          </div>
+
+          <div class="row">
+            <input id="chatInput" type="text" placeholder="Ask about machine condition or runbook steps..." style="flex:1" />
+            <button id="sendBtn" class="btn" onclick="sendChat()">Send</button>
+          </div>
+        </div>
+
+        <div class="card">
+          <h2><span>5. Approved Maintenance Tickets (Idempotent)</span></h2>
+          <div class="table-wrap" style="max-height:170px;">
+            <table>
+              <thead>
+                <tr><th>Ticket ID</th><th>Machine</th><th>Severity</th><th>Runbook</th><th>Approved By</th></tr>
+              </thead>
+              <tbody id="ticketBody">
+                <tr><td colspan="5" style="color:var(--muted);text-align:center;">No maintenance tickets approved yet.</td></tr>
+              </tbody>
+            </table>
+          </div>
+        </div>
+      </div>
+    </div>
+  </div>
+
+  <!-- Externalized HITL Confirmation Modal (SAIF-RAC) -->
+  <div id="hitlModal" class="modal-backdrop">
+    <div class="modal">
+      <h3>Externalized HITL Confirmation Required (SAIF-RAC)</h3>
+      <p class="sub" style="margin-bottom:10px;">
+        State-mutating maintenance tickets cannot be written autonomously by the LLM. Review the draft proposal and sign off below:
+      </p>
+      <div id="hitlDetails" class="meta"></div>
+      <input id="hitlNote" type="text" placeholder="Optional engineer shift note..." style="width:100%;margin-bottom:12px;" />
+      <div class="row" style="justify-content:flex-end;">
+        <button class="btn secondary" onclick="closeHitlModal()">Cancel</button>
+        <button id="confirmHitlBtn" class="btn danger" onclick="confirmHitlTicket()">Confirm &amp; Create Ticket</button>
+      </div>
+    </div>
+  </div>
+
+  <script>
+    const IAP_HEADERS = {
+      "x-goog-iap-jwt-assertion": "eyJhbGciOiJFUzI1NiIsInR5cCI6IkpXVCJ9.local-ui.sig",
+      "x-goog-authenticated-user-email": "accounts.google.com:group-demo-04@pantana.altostrat.com"
+    };
+
+    let currentKpiSeries = [];
+    let pendingProposal = null;
+
+    function esc(s) {
+      const d = document.createElement("div");
+      d.textContent = String(s ?? "");
+      return d.innerHTML;
+    }
+
+    async function checkHealth() {
+      const dot = document.getElementById("healthDot");
+      const badge = document.getElementById("healthBadge");
+      try {
+        const res = await fetch("/healthz");
+        if (res.ok) {
+          dot.className = "dot";
+          badge.className = "pill ok";
+          badge.textContent = "/healthz: OK";
+        } else {
+          dot.className = "dot degraded";
+          badge.className = "pill rose";
+          badge.textContent = "/healthz: 503 DEGRADED";
+        }
+      } catch {
+        dot.className = "dot degraded";
+        badge.className = "pill rose";
+        badge.textContent = "/healthz: OFFLINE";
+      }
+    }
+
+    async function refreshDashboard() {
+      const machine = document.getElementById("machineFilter").value;
+      const url = machine ? `/api/v1/dashboard?machine_id=${encodeURIComponent(machine)}` : "/api/v1/dashboard";
+      const res = await fetch(url, { headers: IAP_HEADERS });
+      if (!res.ok) return;
+      const data = await res.json();
+
+      // Update machine dropdowns
+      const prevFilter = document.getElementById("machineFilter").value;
+      const prevChat = document.getElementById("chatMachine").value;
+      const opts = ['<option value="">All Machines</option>'].concat(
+        data.machines.map(m => `<option value="${esc(m)}">${esc(m)}</option>`)
+      ).join("");
+      document.getElementById("machineFilter").innerHTML = opts;
+      document.getElementById("chatMachine").innerHTML = opts;
+      document.getElementById("machineFilter").value = prevFilter;
+      document.getElementById("chatMachine").value = prevChat || (data.machines[0] || "");
+
+      const allFindings = [
+        ...data.standard_findings.map(f => ({
+          machine_id: f.machine_id,
+          variable: f.metric,
+          observed: f.observed_value,
+          limit: `warn ${f.warning_limit} / crit ${f.critical_limit}`,
+          severity: f.severity,
+          citation: f.source_citation
+        })),
+        ...data.kpi_findings.map(f => ({
+          machine_id: f.machine_id,
+          variable: f.units ? `${f.variable} (${f.units})` : f.variable,
+          observed: `${f.latest_value} (z=${f.z_score})`,
+          limit: `mean ${f.baseline_mean} ± ${f.baseline_std}`,
+          severity: f.severity,
+          citation: f.source_citation
+        }))
+      ];
+
+      document.getElementById("statMachines").textContent = data.machines.length;
+      document.getElementById("statCritical").textContent = allFindings.filter(f => f.severity === "CRITICAL").length;
+      document.getElementById("statWarning").textContent = allFindings.filter(f => f.severity === "WARNING").length;
+      document.getElementById("statTickets").textContent = data.tickets.length;
+
+      const tbody = document.getElementById("anomalyBody");
+      if (!allFindings.length) {
+        tbody.innerHTML = '<tr><td colspan="6" style="color:var(--muted);text-align:center;padding:18px;">No active anomalies detected.</td></tr>';
+      } else {
+        tbody.innerHTML = allFindings.map(f => `
+          <tr>
+            <td><strong>${esc(f.machine_id)}</strong></td>
+            <td>${esc(f.variable)}</td>
+            <td style="font-family:monospace">${esc(f.observed)}</td>
+            <td style="font-family:monospace;color:var(--muted)">${esc(f.limit)}</td>
+            <td><span class="sev ${esc(f.severity)}">${esc(f.severity)}</span></td>
+            <td style="font-family:monospace;font-size:11px;color:var(--purple)">${esc(f.citation)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // Tickets table
+      const tBody = document.getElementById("ticketBody");
+      if (!data.tickets.length) {
+        tBody.innerHTML = '<tr><td colspan="5" style="color:var(--muted);text-align:center;">No maintenance tickets approved yet.</td></tr>';
+      } else {
+        tBody.innerHTML = data.tickets.map(t => `
+          <tr>
+            <td style="font-family:monospace;color:var(--green);font-weight:600">${esc(t.ticket_id)}</td>
+            <td>${esc(t.machine_id)}</td>
+            <td><span class="sev ${esc(t.severity)}">${esc(t.severity)}</span></td>
+            <td style="font-family:monospace">${esc(t.recommended_runbook_id)}</td>
+            <td style="font-size:11px">${esc(t.approved_by)}</td>
+          </tr>
+        `).join("");
+      }
+
+      // KPI Series dropdown + chart
+      currentKpiSeries = data.kpi_series || [];
+      const sSel = document.getElementById("seriesSelect");
+      const prevIdx = sSel.value;
+      if (currentKpiSeries.length) {
+        sSel.innerHTML = currentKpiSeries.map((s, i) =>
+          `<option value="${i}">[${esc(s.severity)}] ${esc(s.machine_id)} — ${esc(s.variable)}</option>`
+        ).join("");
+        sSel.value = prevIdx && currentKpiSeries[prevIdx] ? prevIdx : "0";
+        renderTrendChart(Number(sSel.value));
+      }
+    }
+
+    function renderTrendChart(idx) {
+      const svg = document.getElementById("trendSvg");
+      const meta = document.getElementById("chartMeta");
+      const bar = document.getElementById("cleansingBar");
+      const s = currentKpiSeries[idx];
+      if (!s || !s.points || !s.points.length) return;
+
+      // Update Cleansing & Operating State badges
+      if (s.cleansing) {
+        bar.style.display = "flex";
+        const stEl = document.getElementById("stateTag");
+        stEl.textContent = `Latest State: ${s.latest_state || "RUNNING"}`;
+        stEl.className = s.latest_state === "SHUTDOWN" ? "pill" : "pill ok";
+        if (s.latest_state === "SHUTDOWN") {
+          stEl.style.background = "#f1f3f4";
+          stEl.style.color = "#5f6368";
+          stEl.style.borderColor = "#dadce0";
+        } else {
+          stEl.style.background = "";
+          stEl.style.color = "";
+          stEl.style.borderColor = "";
+        }
+        document.getElementById("cleanRunning").textContent = `Running: ${s.cleansing.running_points}`;
+        document.getElementById("cleanShutdown").textContent = `Shutdown (Speed=0): ${s.cleansing.shutdown_points}`;
+        document.getElementById("cleanOutliers").textContent = `Cleansed Outliers: ${s.cleansing.cleansed_outliers}`;
+      }
+
+      const pts = s.points;
+      const runPts = pts.filter(p => p.state === "RUNNING");
+      const vals = (runPts.length ? runPts : pts).map(p => p.value);
+      const minV = Math.min(...vals, s.baseline_mean);
+      const maxV = Math.max(...vals, s.baseline_mean);
+      const span = (maxV - minV) || 1;
+      const W = 680, H = 180, padX = 48, padY = 18;
+      const xFor = i => padX + (i / Math.max(1, pts.length - 1)) * (W - padX * 1.4);
+      const yFor = v => H - padY - ((v - minV) / span) * (H - padY * 2);
+
+      // Build separate RUNNING segments so SHUTDOWN gaps are visually clear
+      const segments = [];
+      let currentSeg = [];
+      const shutdownMarkers = [];
+      pts.forEach((p, i) => {
+        if (p.state === "RUNNING") {
+          currentSeg.push(`${xFor(i).toFixed(1)},${yFor(p.value).toFixed(1)}`);
+        } else {
+          if (currentSeg.length) { segments.push(currentSeg); currentSeg = []; }
+          const x = xFor(i).toFixed(1);
+          const mColor = p.state === "SHUTDOWN" ? "#9aa0a6" : "#f9ab00";
+          shutdownMarkers.push(
+            `<line x1="${x}" y1="${padY}" x2="${x}" y2="${H - padY}" stroke="${mColor}" stroke-opacity="0.45" stroke-width="2" />` +
+            `<circle cx="${x}" cy="${H - padY}" r="3" fill="${mColor}"><title>${esc(p.date)}: ${esc(p.state)} (${p.value})</title></circle>`
+          );
+        }
+      });
+      if (currentSeg.length) segments.push(currentSeg);
+
+      const meanY = yFor(s.baseline_mean).toFixed(1);
+      const color = s.severity === "CRITICAL" ? "#d93025" : (s.severity === "WARNING" ? "#f9ab00" : "#1a73e8");
+      const polylines = segments.map(seg =>
+        `<polyline fill="none" stroke="${color}" stroke-width="2.2" points="${seg.join(" ")}" />`
+      ).join("");
+
+      svg.innerHTML = `
+        ${shutdownMarkers.join("")}
+        <line x1="${padX}" y1="${meanY}" x2="${W - 18}" y2="${meanY}" stroke="#80868b" stroke-dasharray="4,4" stroke-width="1" />
+        <text x="4" y="${Number(meanY) + 3}" fill="#5f6368" font-size="9">μ ${s.baseline_mean}</text>
+        ${polylines}
+        <text x="${padX}" y="${H - 4}" fill="#5f6368" font-size="9">${esc(pts[0].date)}</text>
+        <text x="${W - 75}" y="${H - 4}" fill="#5f6368" font-size="9">${esc(pts[pts.length - 1].date)}</text>
+        <text x="4" y="16" fill="#5f6368" font-size="9">${maxV.toFixed(1)}</text>
+        <text x="4" y="${H - 18}" fill="#5f6368" font-size="9">${minV.toFixed(1)}</text>
+      `;
+      meta.textContent = `${s.machine_id} | ${s.variable} (${s.units || "-"}) | Latest: ${s.latest_value} (${s.latest_state || "RUNNING"}) on ${s.latest_date} | Cleansed RUNNING Mean: ${s.baseline_mean} ± ${s.baseline_std} | Gray vertical bars = SHUTDOWN (Speed=0)`;
+    }
+
+    async function uploadFile(file) {
+      const banner = document.getElementById("uploadBanner");
+      banner.className = "banner show ok";
+      banner.textContent = `Uploading & scanning ${file.name} (SAIF-PIJ / DLP)...`;
+      const fd = new FormData();
+      fd.append("file", file);
+      try {
+        const res = await fetch("/api/v1/excel/ingest", {
+          method: "POST",
+          headers: IAP_HEADERS,
+          body: fd
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          banner.className = "banner show err";
+          banner.textContent = `Rejected (${res.status}): ${data.detail || "Invalid workbook"}`;
+          return;
+        }
+        banner.className = "banner show ok";
+        banner.textContent = `Ingested ${data.workbook_name} (${data.workbook_format}) — ${data.telemetry_rows_upserted} telemetry/KPI series, ${data.runbook_rows_upserted} runbook steps, ${data.anomalies_detected} anomalies detected. Machines: ${data.machines.join(", ")}`;
+        await refreshDashboard();
+      } catch (e) {
+        banner.className = "banner show err";
+        banner.textContent = `Upload error: ${e}`;
+      }
+    }
+
+    function appendMsg(role, text, citations = []) {
+      const log = document.getElementById("chatLog");
+      const div = document.createElement("div");
+      div.className = `msg ${role}`;
+      div.textContent = text;
+      if (citations && citations.length) {
+        const c = document.createElement("div");
+        c.className = "cite";
+        c.textContent = "Citations: " + citations.join(" | ");
+        div.appendChild(c);
+      }
+      log.appendChild(div);
+      log.scrollTop = log.scrollHeight;
+    }
+
+    function quickAsk(intent, msg) {
+      document.getElementById("intentSelect").value = intent;
+      document.getElementById("chatInput").value = msg;
+      sendChat();
+    }
+
+    async function sendChat() {
+      const input = document.getElementById("chatInput");
+      const message = input.value.trim();
+      if (!message) return;
+      const intent = document.getElementById("intentSelect").value;
+      const machineId = document.getElementById("chatMachine").value;
+      appendMsg("user", `[${intent}${machineId ? " · " + machineId : ""}] ${message}`);
+      input.value = "";
+
+      const params = new URLSearchParams({ intent });
+      if (machineId) params.set("machine_id", machineId);
+
+      try {
+        const res = await fetch(`/api/v1/chat/stream?${params.toString()}`, {
+          method: "POST",
+          headers: { ...IAP_HEADERS, "Content-Type": "application/json" },
+          body: JSON.stringify({ session_id: "web-ui-session", message })
+        });
+        if (!res.ok) {
+          const err = await res.json();
+          appendMsg("bot", `Blocked / Error (${res.status}): ${err.detail || "Request failed"}`);
+          return;
+        }
+        const raw = await res.text();
+        const dataLine = raw.split("\n").find(l => l.startsWith("data: "));
+        if (!dataLine) return;
+        const evt = JSON.parse(dataLine.slice(6));
+        appendMsg("bot", evt.text, evt.citations || []);
+        if (evt.pending_hitl_proposal) {
+          openHitlModal(evt.pending_hitl_proposal);
+        }
+      } catch (e) {
+        appendMsg("bot", `Network error: ${e}`);
+      }
+    }
+
+    function openHitlModal(proposal) {
+      pendingProposal = proposal;
+      document.getElementById("hitlDetails").textContent =
+        `Proposal ID : ${proposal.proposal_id}\n` +
+        `Machine ID  : ${proposal.machine_id}\n` +
+        `Severity    : ${proposal.severity}\n` +
+        `Runbook ID  : ${proposal.recommended_runbook_id}\n` +
+        `Summary     : ${proposal.anomaly_summary}\n` +
+        `Requested By: ${proposal.requested_by}`;
+      document.getElementById("hitlModal").classList.add("open");
+    }
+
+    function closeHitlModal() {
+      pendingProposal = null;
+      document.getElementById("hitlModal").classList.remove("open");
+    }
+
+    async function confirmHitlTicket() {
+      if (!pendingProposal) return;
+      const btn = document.getElementById("confirmHitlBtn");
+      btn.disabled = true;
+      try {
+        const idemKey = `ui-${pendingProposal.proposal_id}-${Date.now()}`;
+        const res = await fetch("/api/v1/tickets/approve", {
+          method: "POST",
+          headers: {
+            ...IAP_HEADERS,
+            "Content-Type": "application/json",
+            "X-Idempotency-Key": idemKey
+          },
+          body: JSON.stringify({
+            proposal_id: pendingProposal.proposal_id,
+            approved: true,
+            reviewer_note: document.getElementById("hitlNote").value.trim()
+          })
+        });
+        const data = await res.json();
+        if (!res.ok) {
+          appendMsg("bot", `HITL Approval Failed (${res.status}): ${data.detail}`);
+        } else {
+          appendMsg("bot", `Maintenance Ticket Approved & Created: ${data.ticket_id} (Machine: ${data.machine_id}, Runbook: ${data.recommended_runbook_id}, Approved by: ${data.approved_by})`);
+          await refreshDashboard();
+        }
+      } finally {
+        btn.disabled = false;
+        closeHitlModal();
+      }
+    }
+
+    // Wire events
+    const dz = document.getElementById("dropZone");
+    const fi = document.getElementById("fileInput");
+    dz.addEventListener("click", () => fi.click());
+    fi.addEventListener("change", () => { if (fi.files[0]) uploadFile(fi.files[0]); });
+    dz.addEventListener("dragover", e => { e.preventDefault(); dz.classList.add("drag"); });
+    dz.addEventListener("dragleave", () => dz.classList.remove("drag"));
+    dz.addEventListener("drop", e => {
+      e.preventDefault(); dz.classList.remove("drag");
+      if (e.dataTransfer.files[0]) uploadFile(e.dataTransfer.files[0]);
+    });
+    document.getElementById("machineFilter").addEventListener("change", refreshDashboard);
+    document.getElementById("seriesSelect").addEventListener("change", e => renderTrendChart(Number(e.target.value)));
+    document.getElementById("chatInput").addEventListener("keydown", e => { if (e.key === "Enter") sendChat(); });
+
+    checkHealth();
+    refreshDashboard();
+  </script>
+</body>
+</html>

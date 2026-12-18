@@ -186,3 +186,34 @@ def test_api_iap_auth_health_excel_chat_and_hitl_idempotency() -> None:
     )
     assert r2.status_code == 201
     assert r1.json()["ticket_id"] == r2.json()["ticket_id"]
+
+
+def test_wide_kpi_speed_zero_tagged_as_shutdown_and_excluded_from_false_alarms() -> None:
+    from app.services.excel_ingestor import parse_excel_workbook_auto
+
+    wb = openpyxl.Workbook()
+    ws = wb.active
+    ws.title = "Sheet1"
+    ws.append(["Report", "Object", "Group", "Variable", "Units", "1/10/2026", "8/10/2026", "15/10/2026", "22/10/2026", "29/10/2026"])
+    # Dates 15/10 and 22/10 have Speed == 0 (Shutdown) with wild garbage Efficiency (-193%, 5202%)
+    ws.append(["KPI", "KPI Utility-1", "K1852", "Polytropic Efficiency ST#1 (Cal-Act gas) - Measured", "%", 80.0, 80.2, -193.089, 5202.761, 79.9])
+    ws.append(["KPI", "KPI Utility-1", "K1852", "Speed (PI) - Measured", "rpm", 13504.0, 13504.0, 0.0, 0.0, 13504.0])
+    buf = io.BytesIO()
+    wb.save(buf)
+
+    parsed = parse_excel_workbook_auto(buf.getvalue(), "k1852_shutdown.xlsx")
+    assert parsed["format"] == "wide_kpi"
+    eff_series = next(s for s in parsed["kpi_series"] if "Efficiency" in s["variable"])
+
+    # Shutdown dates tagged SHUTDOWN & excluded from baseline mean (~80.03%, not polluted by 5202%/-193%)
+    assert eff_series["cleansing"]["shutdown_points"] == 2
+    assert eff_series["cleansing"]["running_points"] == 3
+    assert 79.5 <= eff_series["baseline_mean"] <= 80.5
+    states_by_date = {p["date"]: p["state"] for p in eff_series["points"]}
+    assert states_by_date["15/10/2026"] == "SHUTDOWN"
+    assert states_by_date["22/10/2026"] == "SHUTDOWN"
+    assert states_by_date["29/10/2026"] == "RUNNING"
+
+    # Zero false CRITICAL anomalies triggered by the Shutdown periods
+    assert parsed["kpi_findings"] == []
+

@@ -10,9 +10,10 @@ from __future__ import annotations
 import json
 from collections.abc import AsyncIterator
 from datetime import datetime, timezone
+from pathlib import Path
 
 from fastapi import Depends, FastAPI, File, Header, HTTPException, Request, UploadFile, status
-from fastapi.responses import JSONResponse, StreamingResponse
+from fastapi.responses import FileResponse, JSONResponse, StreamingResponse
 
 from agent.guardrails import SaifGuardrailViolation, screen_excel_cell
 from agent.orchestrator import OrchestratorAgent
@@ -25,7 +26,7 @@ from app.models.schemas import (
     TicketRecord,
 )
 from app.services.anomaly_detector import evaluate_batch
-from app.services.excel_ingestor import ExcelValidationError, parse_excel_workbook
+from app.services.excel_ingestor import ExcelValidationError, parse_excel_workbook_auto
 from app.services.repository import (
     ProposalNotFoundError,
     RateLimitExceededError,
@@ -81,6 +82,12 @@ def create_app(repository: RunbookRepository | None = None) -> FastAPI:
             content={"detail": "Internal server error."},
         )
 
+    static_index = Path(__file__).resolve().parent / "static" / "index.html"
+
+    @app.get("/", include_in_schema=False)
+    async def serve_ui() -> FileResponse:
+        return FileResponse(static_index)
+
     @app.get("/health")
     async def liveness() -> dict[str, str]:
         return {"status": "alive", "service": "svc-04-runbook-ai"}
@@ -99,6 +106,25 @@ def create_app(repository: RunbookRepository | None = None) -> FastAPI:
             content={"status": "ok", "dependencies": {"cloud_sql": "ok", "agent_runtime": "ok"}},
         )
 
+    @app.get("/api/v1/dashboard")
+    async def get_dashboard(
+        machine_id: str = "",
+        _caller_email: str = Depends(verify_iap_caller),
+    ) -> dict[str, object]:
+        machines = repo.list_machines()
+        std_readings = repo.get_readings(machine_id=machine_id)
+        std_findings = [f.model_dump(mode="json") for f in evaluate_batch(std_readings)]
+        kpi_series = repo.get_kpi_series(machine_id=machine_id)
+        kpi_findings = [f.model_dump(mode="json") for f in repo.get_kpi_findings(machine_id=machine_id)]
+        tickets = [t.model_dump(mode="json") for t in repo.list_tickets()]
+        return {
+            "machines": machines,
+            "standard_findings": std_findings,
+            "kpi_series": kpi_series,
+            "kpi_findings": kpi_findings,
+            "tickets": tickets,
+        }
+
     @app.post("/api/v1/excel/ingest", response_model=ExcelIngestSummary)
     async def ingest_excel(
         file: UploadFile = File(...),
@@ -106,7 +132,7 @@ def create_app(repository: RunbookRepository | None = None) -> FastAPI:
     ) -> ExcelIngestSummary:
         raw_bytes = await file.read()
         try:
-            digest, telemetry_rows, runbook_rows = parse_excel_workbook(
+            parsed = parse_excel_workbook_auto(
                 raw_bytes=raw_bytes,
                 workbook_name=file.filename or "",
                 text_guard=screen_excel_cell,
@@ -114,14 +140,30 @@ def create_app(repository: RunbookRepository | None = None) -> FastAPI:
         except (ExcelValidationError, SaifGuardrailViolation) as exc:
             raise HTTPException(status_code=status.HTTP_400_BAD_REQUEST, detail=str(exc)) from exc
 
-        t_count, r_count = repo.upsert_workbook_data(digest, telemetry_rows, runbook_rows)
-        anomalies = evaluate_batch(telemetry_rows)
+        if parsed["format"] == "wide_kpi":
+            t_count, r_count = repo.upsert_kpi_data(
+                parsed["digest"],
+                parsed["kpi_series"],
+                parsed["kpi_findings"],
+                parsed["runbooks"],
+            )
+            anomaly_count = len(parsed["kpi_findings"])
+        else:
+            t_count, r_count = repo.upsert_workbook_data(
+                parsed["digest"],
+                parsed["telemetry"],
+                parsed["runbooks"],
+            )
+            anomaly_count = len(evaluate_batch(parsed["telemetry"]))
+
         return ExcelIngestSummary(
             workbook_name=file.filename or "workbook.xlsx",
-            workbook_sha256=digest,
+            workbook_sha256=parsed["digest"],
+            workbook_format=parsed["format"],
             telemetry_rows_upserted=t_count,
             runbook_rows_upserted=r_count,
-            anomalies_detected=len(anomalies),
+            anomalies_detected=anomaly_count,
+            machines=repo.list_machines(),
         )
 
     @app.post("/api/v1/chat/stream")

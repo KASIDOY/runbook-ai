@@ -104,14 +104,40 @@ class TicketRecord(BaseModel):
     created_at: datetime
 
 
+class KpiSeriesPoint(BaseModel):
+    """Single timestamped KPI measurement from a wide plant performance workbook."""
+
+    date: str
+    value: float
+
+
+class KpiAnomalyFinding(BaseModel):
+    """Deterministic anomaly finding for wide plant KPI time-series workbooks."""
+
+    machine_id: str
+    object_name: str
+    variable: str
+    units: str
+    latest_date: str
+    latest_value: float
+    baseline_mean: float
+    baseline_std: float
+    z_score: float
+    severity: AnomalySeverity
+    reason: str
+    source_citation: str
+
+
 class ExcelIngestSummary(BaseModel):
     """Response contract for POST /api/v1/excel/ingest."""
 
     workbook_name: str
     workbook_sha256: str
+    workbook_format: str = "standard"
     telemetry_rows_upserted: int
     runbook_rows_upserted: int
     anomalies_detected: int
+    machines: list[str] = Field(default_factory=list)
 
 
 class ChatRequest(BaseModel):

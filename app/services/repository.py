@@ -5,8 +5,15 @@ from __future__ import annotations
 import threading
 import uuid
 from datetime import datetime, timedelta, timezone
+from typing import Any
 
-from app.models.schemas import RunbookStep, TelemetryReading, TicketProposal, TicketRecord
+from app.models.schemas import (
+    KpiAnomalyFinding,
+    RunbookStep,
+    TelemetryReading,
+    TicketProposal,
+    TicketRecord,
+)
 
 
 class RateLimitExceededError(RuntimeError):
@@ -30,6 +37,8 @@ class RunbookRepository:
         self._healthy = True
         self._telemetry: dict[tuple[str, int], TelemetryReading] = {}
         self._runbooks: dict[tuple[str, int], RunbookStep] = {}
+        self._kpi_series: list[dict[str, Any]] = []
+        self._kpi_findings: list[KpiAnomalyFinding] = []
         self._proposals: dict[str, TicketProposal] = {}
         self._tickets_by_idempotency_key: dict[str, TicketRecord] = {}
         self._user_ticket_timestamps: dict[str, list[datetime]] = {}
@@ -62,10 +71,49 @@ class RunbookRepository:
                 self._runbooks[(workbook_sha256, idx)] = step
             return len(telemetry), len(runbooks)
 
+    def upsert_kpi_data(
+        self,
+        workbook_sha256: str,
+        series: list[dict[str, Any]],
+        findings: list[KpiAnomalyFinding],
+        runbooks: list[RunbookStep],
+    ) -> tuple[int, int]:
+        """Store wide plant KPI time-series, findings, and grounded runbooks."""
+        with self._lock:
+            self._ensure_healthy()
+            self._kpi_series = list(series)
+            self._kpi_findings = list(findings)
+            for idx, step in enumerate(runbooks, start=1):
+                self._runbooks[(workbook_sha256, idx)] = step
+            return len(series), len(runbooks)
+
+    def get_kpi_series(self, machine_id: str = "") -> list[dict[str, Any]]:
+        with self._lock:
+            self._ensure_healthy()
+            if not machine_id:
+                return list(self._kpi_series)
+            target = machine_id.strip().lower()
+            return [s for s in self._kpi_series if s["machine_id"].lower() == target]
+
+    def get_kpi_findings(self, machine_id: str = "") -> list[KpiAnomalyFinding]:
+        with self._lock:
+            self._ensure_healthy()
+            if not machine_id:
+                return list(self._kpi_findings)
+            target = machine_id.strip().lower()
+            return [f for f in self._kpi_findings if f.machine_id.lower() == target]
+
+    def list_tickets(self) -> list[TicketRecord]:
+        with self._lock:
+            self._ensure_healthy()
+            return list(self._tickets_by_idempotency_key.values())
+
     def list_machines(self) -> list[str]:
         with self._lock:
             self._ensure_healthy()
-            return sorted({r.machine_id for r in self._telemetry.values()})
+            names = {r.machine_id for r in self._telemetry.values()}
+            names.update(s["machine_id"] for s in self._kpi_series)
+            return sorted(names)
 
     def get_readings(self, machine_id: str = "") -> list[TelemetryReading]:
         with self._lock:

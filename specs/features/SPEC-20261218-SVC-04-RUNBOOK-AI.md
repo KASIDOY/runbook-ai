@@ -26,6 +26,14 @@ apis:
     is_public: false
     latency_budget_ms: 250
     criticality: HIGH
+  - id: runbook-dashboard-v1
+    service_id: svc-04-runbook-ai
+    method: GET
+    path: /api/v1/dashboard
+    version: v1
+    is_public: false
+    latency_budget_ms: 300
+    criticality: HIGH
   - id: runbook-excel-ingest-v1
     service_id: svc-04-runbook-ai
     method: POST
@@ -247,7 +255,9 @@ sequenceDiagram
 - **REST API Contracts (`svc-04-runbook-ai`):**
   - `GET /health` -> `200 OK` `{"status": "alive", "service": "svc-04-runbook-ai"}`
   - `GET /healthz` -> `200 OK` `{"status": "ok", "dependencies": {"cloud_sql": "ok", "agent_runtime": "ok"}}` or `503` `{"status": "UPSTREAM_UNAVAILABLE_DEGRADED", ...}`
-  - `POST /api/v1/excel/ingest` -> Multipart `.xlsx` (`<= 20MB`), header `x-goog-iap-jwt-assertion`, returns `200 OK` `{"workbook_sha256": "...", "telemetry_rows_upserted": 120, "runbook_rows_upserted": 18, "anomalies_detected": 3}`
+  - `GET /` -> Serves the Google Material 3 Engineering Web UI (`app/static/index.html`) with Excel uploader, anomaly table, cleansed KPI trend chart, SSE chat, and externalized HITL modal.
+  - `GET /api/v1/dashboard` -> Returns monitored machines, standard/KPI anomaly findings, cleansed KPI time-series (`RUNNING` vs `SHUTDOWN` tagged on `Speed <= 0` + `CLEANSED_OUTLIER`), and approved maintenance tickets.
+  - `POST /api/v1/excel/ingest` -> Multipart `.xlsx` (`<= 20MB`, auto-detects both standard `telemetry`/`runbooks` sheets and Wide Plant KPI Matrix sheets `Report | Object | Group | Variable | Units | <dates>...` with `Speed=0 -> SHUTDOWN` data cleansing), header `x-goog-iap-jwt-assertion`, returns `200 OK` `{"workbook_sha256": "...", "workbook_format": "wide_kpi", "telemetry_rows_upserted": 22, "runbook_rows_upserted": 5, "anomalies_detected": 3, "machines": ["K1852"]}`
   - `POST /api/v1/chat/stream` -> Body `{"session_id": "...", "message": "..."}`, returns `text/event-stream` (`X-Accel-Buffering: no`) with grounded citations or `503 UPSTREAM_UNAVAILABLE_DEGRADED`.
   - `POST /api/v1/tickets/approve` -> Headers `x-goog-iap-jwt-assertion`, `X-Idempotency-Key: <uuid>`; Body `{"proposal_id": "...", "approved": true, "reviewer_note": "..."}`; returns `201 Created` or `409 Conflict` / `429 Too Many Requests`.
   - **Error Codes:** `400` (schema/file validation), `401` (missing/invalid IAP JWT), `403` (unauthorized unit/role), `404` (machine/proposal not found), `429` (rate cap exceeded), `503` (`UPSTREAM_UNAVAILABLE_DEGRADED` with `as_of_timestamp`, zero fake records).

@@ -36,7 +36,7 @@ requirements:
 | **Step 1: Data Models, Excel Parser & Anomaly Engine** | Completed | `app/models/schemas.py`, `app/services/excel_ingestor.py`, `app/services/anomaly_detector.py` |
 | **Step 2: ADK Agent & 4-Point SAIF Guardrails** | Completed | `agent/guardrails.py`, `agent/orchestrator.py`, `evals/run_evals.py` (`precision=1.0`, `groundedness=1.0`, `saif_block_rate=1.0`) |
 | **Step 3: FastAPI Backend, IAP & `/healthz`** | Completed | `app/main.py`, `app/services/repository.py`, `tests/unit/test_runbook_ai.py`, `tests/pbt/test_invariants_pbt.py` |
-| **Step 4–6: Container, Terraform IaC & Gate 2 Verification** | Completed | `Dockerfile`, `terraform/main.tf`, `.env.example`, `artifacts/pytest-junit.xml`, `artifacts/eval-report.json` |
+| **Step 4–6: Google-Style Web UI, Wide KPI Cleansing, Container & IaC** | Completed | `app/static/index.html` (Google Material 3), `app/services/wide_kpi_parser.py` (`Speed=0 -> SHUTDOWN` cleansing), `Dockerfile`, `terraform/main.tf`, `agents-cli-manifest.yaml`, `docs/codemender-20261218-svc-04-runbook-ai.md`, 9/9 pytest + 5/5 evals |
 
 ## Rule 13 (`GOV-R13`) RCA Log
 - **RCA-01 (`2026-12-18`):** `test_excel_parser_rejects_formulas_and_indirect_pij` failed because `openpyxl.load_workbook(..., data_only=True)` returned `None` for uncached Excel formulas (`=CMD|...`), bypassing the explicit `SAIF-PIJ` formula prefix check and raising a downstream Pydantic `ValidationError`.

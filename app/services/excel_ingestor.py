@@ -11,7 +11,8 @@ from typing import Any
 import openpyxl
 from pydantic import ValidationError
 
-from app.models.schemas import RunbookStep, TelemetryReading
+from app.models.schemas import KpiAnomalyFinding, RunbookStep, TelemetryReading
+from app.services.wide_kpi_parser import is_wide_kpi_header, parse_wide_kpi_sheet
 
 MAX_EXCEL_BYTES = 20 * 1024 * 1024
 ZIP_MAGIC_PREFIX = b"PK\x03\x04"
@@ -159,3 +160,65 @@ def parse_excel_workbook(
         wb.close()
 
     return digest, telemetry_rows, runbook_rows
+
+
+def parse_excel_workbook_auto(
+    raw_bytes: bytes,
+    workbook_name: str,
+    text_guard: Callable[[str], str] | None = None,
+) -> dict[str, Any]:
+    """Auto-detect and parse either Standard (telemetry/runbooks) or Wide Plant KPI Excel workbooks."""
+    if not workbook_name.lower().endswith(".xlsx"):
+        raise ExcelValidationError("Only .xlsx Excel workbooks are permitted.")
+    if not raw_bytes or len(raw_bytes) > MAX_EXCEL_BYTES:
+        raise ExcelValidationError(f"Excel file size must be between 1 byte and {MAX_EXCEL_BYTES} bytes.")
+    if not raw_bytes.startswith(ZIP_MAGIC_PREFIX):
+        raise ExcelValidationError("Invalid .xlsx file signature (expected OOXML ZIP magic header).")
+
+    digest = hashlib.sha256(raw_bytes).hexdigest()
+    try:
+        wb = openpyxl.load_workbook(io.BytesIO(raw_bytes), read_only=True, data_only=False)
+    except Exception as exc:
+        raise ExcelValidationError(f"Unable to parse .xlsx workbook: {exc}") from exc
+
+    try:
+        sheet_names = {name.lower(): name for name in wb.sheetnames}
+        if "telemetry" in sheet_names or "runbooks" in sheet_names:
+            wb.close()
+            _, t_rows, r_rows = parse_excel_workbook(raw_bytes, workbook_name, text_guard=text_guard)
+            return {
+                "format": "standard",
+                "digest": digest,
+                "telemetry": t_rows,
+                "runbooks": r_rows,
+                "kpi_series": [],
+                "kpi_findings": [],
+            }
+
+        # Check for Wide Plant KPI format (Report | Object | Group | Variable | Units | <dates>...)
+        for sname in wb.sheetnames:
+            ws = wb[sname]
+            first_row = next(ws.iter_rows(values_only=True), None)
+            if not first_row:
+                continue
+            headers = [str(c).strip().lower() if c is not None else "" for c in first_row]
+            if is_wide_kpi_header(headers):
+                series, kpi_findings, default_runbooks = parse_wide_kpi_sheet(
+                    ws=ws,
+                    workbook_name=workbook_name,
+                    sheet_name=sname,
+                    sanitize_str=lambda v: _sanitize_cell_str(v, text_guard=text_guard),
+                )
+                return {
+                    "format": "wide_kpi",
+                    "digest": digest,
+                    "telemetry": [],
+                    "runbooks": default_runbooks,
+                    "kpi_series": series,
+                    "kpi_findings": kpi_findings,
+                }
+        raise ExcelValidationError(
+            "Workbook must contain 'telemetry'/'runbooks' sheets or a Wide KPI sheet (Report, Object, Group, Variable, Units, <dates>...)."
+        )
+    finally:
+        wb.close()
