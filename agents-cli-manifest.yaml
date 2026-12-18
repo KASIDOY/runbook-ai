@@ -1,0 +1,37 @@
+# Gemini Enterprise Agent Platform Deployment Manifest (`agents-cli deploy`)
+apiVersion: agentplatform.googleapis.com/v1
+kind: AgentDeployment
+metadata:
+  name: svc-04-runbook-ai-agent
+  project: ai-sdlc-demo-517710
+  region: asia-southeast1
+  labels:
+    env: nonprod
+    service: svc-04-runbook-ai
+    owner: group-demo-04
+    cost_center: reliability-eng
+spec:
+  deploymentTarget: agent_runtime
+  entrypoint: agent.orchestrator:OrchestratorAgent
+  models:
+    router: gemini-2.5-flash-001
+    analyst: gemini-2.5-pro-001
+  budgets:
+    maxSteps: 8
+    maxFixRounds: 2
+    timeoutSeconds: 45
+  guardrails:
+    modelArmorEnabled: true
+    cloudDlpSdpSettingsEnabled: true
+    callbacks:
+      - before_agent_callback
+      - after_tool_callback
+      - after_model_callback
+  subagents:
+    - name: ConditionAnalystSubagent
+      role: read_only
+      serviceAccount: sa-04-runbook-reader@ai-sdlc-demo-517710.iam.gserviceaccount.com
+    - name: TicketActionSubagent
+      role: bounded_action
+      requiresExternalHitl: true
+      serviceAccount: sa-04-runbook-action@ai-sdlc-demo-517710.iam.gserviceaccount.com

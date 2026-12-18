@@ -1,0 +1,24 @@
+# AI-SDLC Test & Eval Evidence Artifacts (excluded so working_tree_clean passes)
+artifacts/
+reports/
+test-results/
+
+# Local Environment & Secrets (NEVER commit .env)
+.env
+.env.local
+*.pem
+*.key
+
+# Python / Node / OS
+__pycache__/
+*.py[cod]
+.venv/
+venv/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+node_modules/
+dist/
+.DS_Store
+Thumbs.db
+.vscode/

@@ -1,0 +1,16 @@
+.git
+.gitignore
+.gcloudignore
+.env
+.env.*
+.venv/
+__pycache__/
+*.pyc
+artifacts/
+docs/
+specs/
+tests/
+evals/
+terraform/
+cloudbuild.yaml
+README.md

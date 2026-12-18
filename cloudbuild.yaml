@@ -1,0 +1,533 @@
+# =============================================================================
+# Canonical Customer Application Repo CI/CD Template (`ci/cloudbuild.app-template.yaml`)
+# Drop into any customer GitHub or GitLab repo as `cloudbuild.yaml` and wire
+# via Cloud Build 2nd Gen Triggers (PR Trigger with `_DRY_RUN_PR=true`, and
+# `main` Merge Trigger with `_DRY_RUN_PR=false`).
+#
+# Build Context & Git Hygiene (`.gcloudignore` vs `.dockerignore` vs `.gitignore`):
+#   - `.gcloudignore`: keep `specs/`, `docs/`, and `.env.example` (`!.env.example`
+#     after `.env.*`) OUT of `.gcloudignore` so Cloud Build can run config tests,
+#     verify HITL SHA-256 hashes, and execute `POST /v1/specs/sync`.
+#   - `.dockerignore`: exclude `specs/`, `docs/`, `.venv/`, `node_modules/`,
+#     `.hypothesis/`, `artifacts/`, `**/__pycache__/`, and `*.egg-info/` to keep
+#     container images minimal.
+#   - `.gitignore`: add `artifacts/` so local `--run-tests` JUnit/JSON reports
+#     never dirty `working_tree_clean` in `validate_operation()`.
+#
+# Required Cloud Build Worker Service Account IAM & APIs:
+#   - Enable APIs: `iamcredentials.googleapis.com`, `containerscanning.googleapis.com`
+#   - Grant on Cloud Build SA itself: `roles/iam.serviceAccountTokenCreator`
+#     (required for `iamcredentials.googleapis.com:generateIdToken` OIDC minting)
+#   - Grant in app GCP project: `roles/run.developer`,
+#     `roles/containeranalysis.occurrences.viewer`, and `roles/iam.serviceAccountUser`
+#     (scoped to the Cloud Run runtime service account)
+#   - Grant on `ai-sdlc` Unified MCP Middleware & HITL Gate Cloud Run services:
+#     `roles/run.invoker` (enables Step 4 HITL verify & Step 7 `POST /v1/specs/sync`)
+#
+# Full End-to-End 10 Stages (Zero Spanner IAM needed in customer app repos!):
+#   - Step 1:  SDD gate + Python static quality (`ruff`, `mypy`) + Unit & Hypothesis PBT (`pytest`)
+#   - Step 1b: Frontend typecheck + Vitest Unit & `fast-check` PBT + production build (auto-detected)
+#   - Step 1c: AI Agent evaluation gate (`evals/run_eval.py` / `agents-cli eval run`)
+#   - Step 2:  CodeMender SAST (`cm find`, 0 High/Critical) with static SAST fallback
+#   - Step 3a: Container build & push (`gcr.io/cloud-builders/docker`)
+#   - Step 3b: Digest pinning & Artifact Analysis CVE scan (`google-cloud-cli:slim`)
+#   - Step 4:  Cryptographic Externalized HITL Gate SHA-256 verification (OIDC via `generateIdToken`)
+#   - Step 5:  IaC-preserving Cloud Run deploy (`services update` + `--to-latest`) & `agents-cli`
+#   - Step 6:  Post-deploy `/health` Zero-Trust / Direct IAP smoke test + automatic traffic rollback
+#   - Step 7:  Speed-1 Post-merge OIDC `POST /v1/specs/sync` to Unified MCP Middleware
+# =============================================================================
+
+substitutions:
+  _ENVIRONMENT: "nonprod"
+  _DRY_RUN_PR: "false"              # Set "true" on PR trigger (runs Stages 1-2 + evals only; zero deploy/sync)
+  _GCP_PROJECT: "customer-project-nonprod"
+  _GCP_REGION: "asia-southeast1"
+  _AI_REGION: "asia-southeast1"
+  _AR_REPO: "app-containers"
+  _SERVICE_NAME: "customer-app-service"
+  _WORKLOAD_TYPE: "hybrid"          # "regular" | "ai_agent" | "hybrid"
+  _TOOLKIT_PROFILE: "standard"
+  _MIDDLEWARE_URL: "https://ai-sdlc-mcp-middleware.run.app"
+  _HITL_GATE_URL: "https://ai-sdlc-hitl-gate.run.app"
+  _HITL_PROPOSAL_ID: ""             # Mandatory on prod (GATE_3_PROD_DEPLOY); recommended on nonprod (GATE_2_OPERATION)
+  _IAP_PROGRAMMATIC_CLIENT_ID: ""   # Optional custom OAuth client ID for programmatic Direct IAP smoke probe
+  _REPO_SLUG: "org/customer-app-service"
+  _MERGED_BRANCH: ""                # Optional feature branch name to prune post-merge on main
+  _INCLUDE_DOCS: "true"             # Also index docs/*architecture*.md and docs/codemender-*.md
+  _ENABLE_CODEMENDER: "false"       # Set "true" once target GCP project is allowlisted for codemender-preview
+  _ENABLE_AGENT_RUNTIME: "false"
+  _ENFORCE_CVE_SCAN: "true"
+
+timeout: "2400s"
+
+options:
+  requestedVerifyOption: VERIFIED
+  logging: CLOUD_LOGGING_ONLY
+  substitutionOption: ALLOW_LOOSE
+
+steps:
+  - id: "1-python-lint-unit-and-pbt"
+    name: "python:3.12-slim-bookworm"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        mkdir -p artifacts
+        if [[ -f "_agents/skills/ai_sdlc/scripts/validate_sdlc_gate.py" ]]; then
+          python3 _agents/skills/ai_sdlc/scripts/validate_sdlc_gate.py --phase execution --strict
+        fi
+        if [[ -f "pyproject.toml" || -f "requirements.txt" ]]; then
+          pip install --no-cache-dir --quiet ruff==0.17.6 mypy pytest hypothesis
+          if [[ -f "pyproject.toml" ]]; then
+            pip install --no-cache-dir --quiet -e ".[dev]" 2>/dev/null || pip install --no-cache-dir --quiet -e .
+          elif [[ -f "requirements.txt" ]]; then
+            pip install --no-cache-dir --quiet -r requirements.txt
+          fi
+          PY_DIRS=""
+          for d in backend app server src agents evals tests; do
+            [[ -d "$${d}" ]] && PY_DIRS="$${PY_DIRS} $${d}"
+          done
+          if [[ -n "$${PY_DIRS}" ]]; then
+            ruff check $${PY_DIRS}
+          fi
+          MYPY_DIRS=""
+          for d in backend app server src agents evals; do
+            [[ -d "$${d}" ]] && MYPY_DIRS="$${MYPY_DIRS} $${d}"
+          done
+          if [[ -n "$${MYPY_DIRS}" ]]; then
+            mypy --ignore-missing-imports $${MYPY_DIRS}
+          fi
+          pytest -v --junitxml=artifacts/pytest.xml
+        else
+          echo "[INFO] No Python project manifest detected; skipping Python test stage."
+        fi
+
+  - id: "1b-frontend-tests-and-build"
+    name: "node:20-slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        FE_DIR=""
+        for d in . frontend web client app ui; do
+          if [[ -f "$${d}/package.json" ]]; then
+            FE_DIR="$${d}"
+            break
+          fi
+        done
+        if [[ -z "$${FE_DIR}" ]]; then
+          echo "[INFO] No frontend package.json detected; skipping frontend stage."
+          exit 0
+        fi
+        cd "$${FE_DIR}"
+        npm ci --no-audit --no-fund
+        if node -e "const s=require('./package.json').scripts||{}; process.exit(s.typecheck?0:1)"; then
+          npm run typecheck
+        fi
+        if node -e "const s=require('./package.json').scripts||{}; process.exit(s.test?0:1)"; then
+          npm run test -- --run 2>/dev/null || npm run test
+        else
+          echo "[FAIL] Frontend package.json must define a 'test' script (Vitest + fast-check PBT)." >&2
+          exit 1
+        fi
+        if node -e "const s=require('./package.json').scripts||{}; process.exit(s.build?0:1)"; then
+          npm run build
+        fi
+
+  - id: "1c-agent-eval-gate"
+    name: "python:3.12-slim-bookworm"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_WORKLOAD_TYPE}" == "regular" ]]; then
+          echo "[INFO] Workload Type is regular; skipping AI Agent evaluation gate."
+          exit 0
+        fi
+        mkdir -p artifacts
+        if [[ -f "evals/run_eval.py" ]]; then
+          if [[ -f "pyproject.toml" ]]; then
+            pip install --no-cache-dir --quiet -e ".[dev]" 2>/dev/null || pip install --no-cache-dir --quiet -e .
+          elif [[ -f "requirements.txt" ]]; then
+            pip install --no-cache-dir --quiet -r requirements.txt
+          fi
+          python3 evals/run_eval.py
+        elif [[ "${_ENABLE_AGENT_RUNTIME}" == "true" ]] && command -v agents-cli >/dev/null 2>&1; then
+          agents-cli eval run --min-precision 0.95 --min-groundedness 1.000
+        else
+          echo "[FAIL] AI Agent / Hybrid repo is missing evals/run_eval.py (or agents-cli eval runner)." >&2
+          exit 1
+        fi
+
+  - id: "2-codemender-sast-gate"
+    name: "python:3.12-slim-bookworm"
+    timeout: "1800s"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        RUN_FALLBACK="false"
+        if [[ "${_ENABLE_CODEMENDER}" == "true" ]] && command -v cm >/dev/null 2>&1; then
+          set +e
+          CM_OUT="$$(cm find . -y --bypass-warning 2>&1)"
+          CM_RC=$$?
+          set -e
+          echo "$${CM_OUT}"
+          if [[ $${CM_RC} -eq 0 ]]; then
+            echo "SAST_MODE=CODEMENDER_LIVE"
+          elif echo "$${CM_OUT}" | grep -Eqi "403|permission_denied|codemender-preview"; then
+            echo "[WARN] CodeMender returned 403 (project not allowlisted for codemender-preview); switching to static SAST fallback."
+            RUN_FALLBACK="true"
+          else
+            echo "[FAIL] CodeMender SAST gate failed with exit code $${CM_RC}" >&2
+            exit $${CM_RC}
+          fi
+        else
+          RUN_FALLBACK="true"
+        fi
+
+        if [[ "$${RUN_FALLBACK}" == "true" ]]; then
+          echo "SAST_MODE=FALLBACK_STATIC"
+          if find . -maxdepth 4 -name "*.py" -not -path "./.venv/*" | grep -q .; then
+            pip install --no-cache-dir --quiet ruff==0.17.6
+            ruff check --select S --exclude ".venv,tests,evals" .
+          fi
+          if command -v semgrep >/dev/null 2>&1; then
+            semgrep --config auto --severity ERROR --error .
+          fi
+          if command -v trivy >/dev/null 2>&1; then
+            trivy fs --severity HIGH,CRITICAL --exit-code 1 .
+          fi
+        fi
+
+  - id: "3a-build-and-push-container"
+    name: "gcr.io/cloud-builders/docker"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" ]]; then
+          echo "[INFO] PR dry-run mode (_DRY_RUN_PR=true); skipping container build & push."
+          exit 0
+        fi
+        if [[ ! -f "Dockerfile" ]]; then
+          echo "[INFO] No Dockerfile at repo root; skipping container build."
+          exit 0
+        fi
+        IMAGE_BASE="${_GCP_REGION}-docker.pkg.dev/${_GCP_PROJECT}/${_AR_REPO}/${_SERVICE_NAME}"
+        IMAGE_TAG="$${IMAGE_BASE}:${SHORT_SHA:-latest}"
+        docker build -t "$${IMAGE_TAG}" .
+        docker push "$${IMAGE_TAG}"
+        echo "$${IMAGE_TAG}" > /workspace/.built_image_tag
+
+  - id: "3b-pin-digest-and-cve-scan"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" || ! -f "/workspace/.built_image_tag" ]]; then
+          echo "[INFO] No pushed image tag recorded; skipping digest pin & CVE scan."
+          exit 0
+        fi
+        IMAGE_TAG="$$(cat /workspace/.built_image_tag)"
+        IMAGE_BASE="$${IMAGE_TAG%:*}"
+        DIGEST="$$(gcloud artifacts docker images describe "$${IMAGE_TAG}" --format='value(image_summary.digest)')"
+        IMAGE_PINNED="$${IMAGE_BASE}@$${DIGEST}"
+        echo "$${IMAGE_PINNED}" > /workspace/.built_image_uri
+        echo "[OK] Pinned image digest: $${IMAGE_PINNED}"
+
+        if [[ "${_ENFORCE_CVE_SCAN}" == "true" ]]; then
+          echo "[CVE Scan] Checking Artifact Analysis vulnerabilities for $${IMAGE_PINNED}..."
+          CRIT_COUNT="$$(gcloud artifacts docker images list-vulnerabilities "$${IMAGE_PINNED}" \
+            --format='value(vulnerability.effectiveSeverity)' 2>/dev/null | grep -Ec '^(CRITICAL|HIGH)$$' || true)"
+          echo "[CVE Scan] HIGH/CRITICAL findings: $${CRIT_COUNT}"
+          if [[ "$${CRIT_COUNT}" -gt 0 && "${_ENVIRONMENT}" == "prod" ]]; then
+            echo "[FAIL] Blocking prod promotion: $${CRIT_COUNT} HIGH/CRITICAL CVEs found in $${IMAGE_PINNED}." >&2
+            exit 1
+          fi
+        fi
+
+  - id: "4-verify-hitl-gate-sha256"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" ]]; then
+          echo "[INFO] PR dry-run mode (_DRY_RUN_PR=true); skipping deployment HITL gate."
+          exit 0
+        fi
+        GATE_STAGE="GATE_2_OPERATION"
+        if [[ "${_ENVIRONMENT}" == "prod" ]]; then
+          GATE_STAGE="GATE_3_PROD_DEPLOY"
+          if [[ -z "${_HITL_PROPOSAL_ID}" ]]; then
+            echo "[FAIL] _HITL_PROPOSAL_ID is mandatory for prod promotion (GATE_3_PROD_DEPLOY)." >&2
+            exit 1
+          fi
+        fi
+
+        if [[ -z "${_HITL_PROPOSAL_ID}" ]]; then
+          echo "[INFO] Skipping external HITL check in nonprod (_HITL_PROPOSAL_ID not set)."
+          exit 0
+        fi
+
+        PY_BIN="$$(command -v python3 || gcloud info --format='value(basic.python_location)' 2>/dev/null || find /usr /google-cloud-sdk -maxdepth 8 -path '*/bin/python3' -type f -executable 2>/dev/null | head -n 1)"
+        ACCESS_TOKEN="$$(gcloud auth print-access-token)"
+        CB_SA="$$(gcloud auth list --filter=status:ACTIVE --format='value(account)' | head -n 1)"
+        HITL_IAP_AUD="$$(curl -sS -D - -o /dev/null "${_HITL_GATE_URL}/health" | sed -n 's/.*client_id=\([^&[:space:]]*\).*/\1/p' | head -n 1 || true)"
+        HITL_AUD="$${HITL_IAP_AUD:-${_HITL_GATE_URL}}"
+        HITL_TOKEN="$$(curl -sf -X POST \
+          -H "Authorization: Bearer $${ACCESS_TOKEN}" \
+          -H "Content-Type: application/json" \
+          -d "{\"audience\":\"$${HITL_AUD}\",\"includeEmail\":true}" \
+          "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$${CB_SA}:generateIdToken" \
+          | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+
+        if [[ -f "_agents/skills/ai_sdlc/scripts/validate_sdlc_gate.py" ]]; then
+          AI_SDLC_HITL_TOKEN="$${HITL_TOKEN}" "$${PY_BIN}" _agents/skills/ai_sdlc/scripts/validate_sdlc_gate.py \
+            --verify-hitl-gate "$${GATE_STAGE}" \
+            --proposal-id "${_HITL_PROPOSAL_ID}" \
+            --hitl-url "${_HITL_GATE_URL}" \
+            --profile "${_TOOLKIT_PROFILE}"
+        else
+          "$${PY_BIN}" - "${_HITL_GATE_URL}" "${_HITL_PROPOSAL_ID}" "$${GATE_STAGE}" "$${HITL_TOKEN}" "${_TOOLKIT_PROFILE}" <<'PY'
+        import hashlib, json, pathlib, sys, urllib.parse, urllib.request
+
+        hitl_url, proposal_id, gate_stage, token, profile = sys.argv[1:6]
+        repo_root = pathlib.Path(".")
+        candidates = []
+        for sub, pat in (("specs/features", "*.md"), ("specs/plan", "*.md"), ("artifacts", "*.xml"), ("artifacts", "*.json")):
+            base = repo_root / sub
+            if base.is_dir():
+                candidates.extend(p for p in sorted(base.glob(pat)) if p.is_file() and p.name.lower() != "readme.md")
+        if gate_stage == "GATE_3_PROD_DEPLOY" and (repo_root / "docs").is_dir():
+            candidates.extend(p for p in sorted((repo_root / "docs").glob("codemender-*.md")) if p.is_file())
+        hasher = hashlib.sha256()
+        for p in sorted(set(candidates), key=lambda x: x.as_posix()):
+            rel = p.as_posix()
+            hasher.update(f"{rel}:{hashlib.sha256(p.read_bytes()).hexdigest()}\n".encode("utf-8"))
+        expected_sha = hasher.hexdigest()
+
+        query = urllib.parse.urlencode({"expected_sha256": expected_sha})
+        url = f"{hitl_url.rstrip('/')}/v1/hitl/status/{urllib.parse.quote(proposal_id, safe='')}?{query}"
+        req = urllib.request.Request(
+            url,
+            headers={
+                "X-Serverless-Authorization": f"Bearer {token}",
+                "Authorization": "Bearer gcloud-oidc-verified-session",
+                "Accept": "application/json",
+            },
+            method="GET",
+        )
+        with urllib.request.urlopen(req, timeout=20) as resp:
+            data = json.loads(resp.read().decode("utf-8"))
+        print(json.dumps(data, indent=2))
+        if not data.get("approved") or data.get("tamper_detected"):
+            raise SystemExit(1)
+        if profile == "sovereign" and data.get("proposer_email") == data.get("approver_email"):
+            raise SystemExit(1)
+        PY
+        fi
+
+  - id: "5-deploy-cloud-run-and-runtimes"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" ]]; then
+          echo "[INFO] PR dry-run mode (_DRY_RUN_PR=true); skipping deployment."
+          exit 0
+        fi
+        if [[ ! -f "/workspace/.built_image_uri" ]]; then
+          echo "[INFO] No built container image recorded; skipping Cloud Run deploy."
+          exit 0
+        fi
+        IMAGE_PINNED="$$(cat /workspace/.built_image_uri)"
+        PREV_REV="$$(gcloud run services describe "${_SERVICE_NAME}" \
+          --project="${_GCP_PROJECT}" --region="${_GCP_REGION}" \
+          --format='value(status.latestReadyRevisionName)' 2>/dev/null || true)"
+        echo "$${PREV_REV}" > /workspace/.previous_cloud_run_rev
+
+        # Use `services update` for existing Terraform-managed services to preserve Direct IAP config,
+        # then re-attach 100% traffic to LATEST (recovering cleanly after any prior rollback).
+        if [[ -n "$${PREV_REV}" ]]; then
+          gcloud run services update "${_SERVICE_NAME}" \
+            --project="${_GCP_PROJECT}" \
+            --region="${_GCP_REGION}" \
+            --image="$${IMAGE_PINNED}" \
+            --quiet
+          gcloud run services update-traffic "${_SERVICE_NAME}" \
+            --project="${_GCP_PROJECT}" \
+            --region="${_GCP_REGION}" \
+            --to-latest \
+            --quiet
+        else
+          gcloud run deploy "${_SERVICE_NAME}" \
+            --project="${_GCP_PROJECT}" \
+            --region="${_GCP_REGION}" \
+            --image="$${IMAGE_PINNED}" \
+            --no-allow-unauthenticated \
+            --quiet
+        fi
+
+        if [[ "${_ENABLE_AGENT_RUNTIME}" == "true" ]] && command -v agents-cli >/dev/null 2>&1; then
+          agents-cli deploy --deployment-target agent_runtime
+        fi
+
+  - id: "6-post-deploy-smoke-and-rollback"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" || ! -f "/workspace/.built_image_uri" ]]; then
+          echo "[INFO] No Cloud Run deployment occurred; skipping live smoke test."
+          exit 0
+        fi
+        rollback() {
+          echo "[FAIL] Smoke check failed; rolling back Cloud Run traffic..." >&2
+          PREV_REV="$$(cat /workspace/.previous_cloud_run_rev 2>/dev/null || true)"
+          if [[ -n "$${PREV_REV}" ]]; then
+            gcloud run services update-traffic "${_SERVICE_NAME}" \
+              --project="${_GCP_PROJECT}" --region="${_GCP_REGION}" \
+              --to-revisions="$${PREV_REV}=100" --quiet || true
+          fi
+          exit 1
+        }
+
+        # 1. Confirm Cloud Run revision Ready == True (internal /healthz startup probe passed)
+        READY_STATUS="$$(gcloud run services describe "${_SERVICE_NAME}" \
+          --project="${_GCP_PROJECT}" --region="${_GCP_REGION}" \
+          --format='value(status.conditions[0].status)')"
+        if [[ "$${READY_STATUS}" != "True" ]]; then
+          echo "[FAIL] Cloud Run Ready condition is '$${READY_STATUS}' (expected 'True')." >&2
+          rollback
+        fi
+
+        # 2. Zero-Trust WAF-02 check: unauthenticated /health MUST NOT return HTTP 200
+        #    (Note: Google Front End reserves /healthz externally, so external probes hit /health)
+        SVC_URL="$$(gcloud run services describe "${_SERVICE_NAME}" \
+          --project="${_GCP_PROJECT}" --region="${_GCP_REGION}" \
+          --format='value(status.url)')"
+        UNAUTH_CODE="$$(curl -sS -D /tmp/unauth_headers -o /dev/null -w '%{http_code}' "$${SVC_URL}/health" || true)"
+        if [[ "$${UNAUTH_CODE}" == "200" ]]; then
+          echo "[FAIL] Zero-Trust violation: unauthenticated GET /health returned HTTP 200!" >&2
+          rollback
+        fi
+
+        IS_IAP="false"
+        if grep -qi '^x-goog-iap-generated-response:[[:space:]]*true' /tmp/unauth_headers; then
+          IS_IAP="true"
+        fi
+
+        # 3. Direct Cloud Run IAP (Google-managed) vs IAM-only / custom programmatic IAP client
+        if [[ "$${IS_IAP}" == "true" && -z "${_IAP_PROGRAMMATIC_CLIENT_ID}" ]]; then
+          if [[ "$${UNAUTH_CODE}" != "302" ]]; then
+            echo "[FAIL] Direct IAP service returned HTTP $${UNAUTH_CODE} on /health (expected 302 redirect)." >&2
+            rollback
+          fi
+          echo "[OK] Direct Cloud Run IAP verified (HTTP 302 redirect on /health + revision Ready=True)."
+          exit 0
+        fi
+
+        TARGET_AUD="${_IAP_PROGRAMMATIC_CLIENT_ID:-$${SVC_URL}}"
+        ACCESS_TOKEN="$$(gcloud auth print-access-token)"
+        CB_SA="$$(gcloud auth list --filter=status:ACTIVE --format='value(account)' | head -n 1)"
+        ID_TOKEN="$$(curl -sf -X POST \
+          -H "Authorization: Bearer $${ACCESS_TOKEN}" \
+          -H "Content-Type: application/json" \
+          -d "{\"audience\":\"$${TARGET_AUD}\",\"includeEmail\":true}" \
+          "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$${CB_SA}:generateIdToken" \
+          | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+        AUTH_CODE="$$(curl -sS -o /tmp/smoke_body -w '%{http_code}' -H "Authorization: Bearer $${ID_TOKEN}" "$${SVC_URL}/health" || true)"
+        if [[ "$${AUTH_CODE}" != "200" ]]; then
+          echo "[FAIL] Authenticated GET /health returned HTTP $${AUTH_CODE}." >&2
+          rollback
+        fi
+        echo "[OK] Live smoke check passed (HTTP 200 on /health): $$(cat /tmp/smoke_body)"
+
+  - id: "7-post-merge-spanner-graph-sync"
+    name: "gcr.io/google.com/cloudsdktool/google-cloud-cli:slim"
+    entrypoint: "bash"
+    args:
+      - "-ceu"
+      - |
+        if [[ "${_DRY_RUN_PR}" == "true" ]]; then
+          echo "[INFO] PR dry-run mode (_DRY_RUN_PR=true); skipping authoritative Spanner spec sync."
+          exit 0
+        fi
+        echo "[Spanner Sync] Posting specs/{discovery,baseline,features,plan}/*.md to ${_MIDDLEWARE_URL}/v1/specs/sync (Zero Spanner IAM in app repo)..."
+        if [[ ! -d "specs" ]]; then
+          echo "[INFO] No specs/ directory found; skipping sync."
+          exit 0
+        fi
+        PY_BIN="$$(command -v python3 || gcloud info --format='value(basic.python_location)' 2>/dev/null || find /usr /google-cloud-sdk -maxdepth 8 -path '*/bin/python3' -type f -executable 2>/dev/null | head -n 1)"
+        ACCESS_TOKEN="$$(gcloud auth print-access-token)"
+        CB_SA="$$(gcloud auth list --filter=status:ACTIVE --format='value(account)' | head -n 1)"
+        MW_TOKEN="$$(curl -sf -X POST \
+          -H "Authorization: Bearer $${ACCESS_TOKEN}" \
+          -H "Content-Type: application/json" \
+          -d "{\"audience\":\"${_MIDDLEWARE_URL}\",\"includeEmail\":true}" \
+          "https://iamcredentials.googleapis.com/v1/projects/-/serviceAccounts/$${CB_SA}:generateIdToken" \
+          | sed -n 's/.*"token"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p')"
+        "$${PY_BIN}" - "${_REPO_SLUG}" "${SHORT_SHA:-manual}" "${BRANCH_NAME:-main}" "${_MERGED_BRANCH}" "${_INCLUDE_DOCS}" "${_MIDDLEWARE_URL}" "$${MW_TOKEN}" <<'PY'
+        import json, pathlib, sys, urllib.error, urllib.request
+
+        repo, commit_sha, branch, merged_branch, include_docs_raw, mw_url, token = sys.argv[1:8]
+        include_docs = include_docs_raw.lower() == "true"
+        mw_url = mw_url.rstrip("/")
+        specs_dir = pathlib.Path("specs")
+        docs_dir = pathlib.Path("docs")
+        files = []
+        if specs_dir.is_dir():
+            for md in sorted(specs_dir.rglob("*.md")):
+                rel = md.relative_to(specs_dir).as_posix()
+                parts = rel.split("/")
+                if md.name.lower() == "readme.md" or "templates" in [p.lower() for p in parts[:-1]]:
+                    continue
+                if len(parts) >= 2 and parts[0].lower() in {"discovery", "baseline", "features", "plan"}:
+                    files.append({"path": f"specs/{rel}", "content": md.read_text(encoding="utf-8")})
+                elif md.name.upper().startswith("SPEC-"):
+                    files.append({"path": f"specs/{rel}", "content": md.read_text(encoding="utf-8")})
+
+        if include_docs and docs_dir.is_dir():
+            for md in sorted(docs_dir.glob("*.md")):
+                lname = md.name.lower()
+                if lname == "readme.md":
+                    continue
+                if "architecture" in lname or lname.startswith("codemender-") or ("waf" in lname and "saif" in lname):
+                    files.append({"path": f"docs/{md.name}", "content": md.read_text(encoding="utf-8")})
+
+        if not files:
+            print("[INFO] No spec/doc documents found to sync.")
+            raise SystemExit(0)
+
+        payload = {
+            "repo": repo,
+            "commit_sha": commit_sha,
+            "branch": branch,
+            "merged_branch": merged_branch,
+            "include_docs": include_docs,
+            "lifecycle_status": "ACTIVE",
+            "generate_embeddings": True,
+            "files": files,
+        }
+        req = urllib.request.Request(
+            f"{mw_url}/v1/specs/sync",
+            data=json.dumps(payload).encode("utf-8"),
+            headers={
+                "X-Serverless-Authorization": f"Bearer {token}",
+                "Authorization": "Bearer gcloud-oidc-verified-session",
+                "Content-Type": "application/json",
+            },
+            method="POST",
+        )
+        try:
+            with urllib.request.urlopen(req, timeout=120) as resp:
+                print(resp.read().decode("utf-8"))
+        except urllib.error.HTTPError as exc:
+            print(f"[FAIL] /v1/specs/sync HTTP {exc.code}: {exc.read().decode('utf-8', 'ignore')}", file=sys.stderr)
+            raise SystemExit(1)
+        PY
