@@ -1,0 +1,13 @@
+# Cloud Build / gcloud upload exclusions
+# NOTE: specs/ and !.env.example are explicitly retained for Speed-1 Spanner Spec Sync
+.git
+.gitignore
+.venv/
+venv/
+__pycache__/
+*.pyc
+artifacts/
+.env
+!.env.example
+!specs/
+!specs/**

@@ -1,0 +1,353 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>svc-04-runbook-ai — Dual-Runtime WAF &amp; SAIF 2.0 Architecture</title>
+  <link rel="preconnect" href="https://fonts.googleapis.com" />
+  <link rel="preconnect" href="https://fonts.gstatic.com" crossorigin />
+  <link href="https://fonts.googleapis.com/css2?family=JetBrains+Mono:wght@400;600;700&display=swap" rel="stylesheet" />
+  <style>
+    * { box-sizing: border-box; margin: 0; padding: 0; }
+    body {
+      background: #020617;
+      color: #e2e8f0;
+      font-family: 'JetBrains Mono', monospace;
+      padding: 28px;
+      line-height: 1.5;
+    }
+    .container { max-width: 1320px; margin: 0 auto; }
+    .header {
+      display: flex;
+      align-items: center;
+      justify-content: space-between;
+      margin-bottom: 20px;
+      padding-bottom: 14px;
+      border-bottom: 1px solid #1e293b;
+    }
+    .title-row { display: flex; align-items: center; gap: 12px; }
+    .pulse {
+      width: 10px; height: 10px; border-radius: 50%;
+      background: #22d3ee;
+      box-shadow: 0 0 12px #22d3ee;
+      animation: pulse 2s infinite;
+    }
+    @keyframes pulse {
+      0%, 100% { opacity: 1; transform: scale(1); }
+      50% { opacity: 0.45; transform: scale(1.25); }
+    }
+    h1 { font-size: 18px; color: #f8fafc; font-weight: 700; }
+    .subtitle { font-size: 11px; color: #94a3b8; margin-top: 4px; }
+    .badge {
+      font-size: 10px; padding: 4px 10px; border-radius: 999px;
+      border: 1px solid #334155; background: #0f172a; color: #34d399;
+    }
+    .diagram-card {
+      background: #020617;
+      border: 1px solid #1e293b;
+      border-radius: 12px;
+      padding: 16px;
+      overflow-x: auto;
+      margin-bottom: 20px;
+    }
+    svg { display: block; width: 100%; height: auto; min-width: 1180px; }
+    .cards {
+      display: grid;
+      grid-template-columns: repeat(3, 1fr);
+      gap: 16px;
+      margin-bottom: 20px;
+    }
+    @media (max-width: 960px) { .cards { grid-template-columns: 1fr; } }
+    .card {
+      background: #0f172a;
+      border: 1px solid #1e293b;
+      border-radius: 10px;
+      padding: 16px;
+    }
+    .card-header { display: flex; align-items: center; gap: 8px; margin-bottom: 10px; }
+    .card-dot { width: 8px; height: 8px; border-radius: 50%; }
+    .card-dot.cyan { background: #22d3ee; }
+    .card-dot.rose { background: #fb7185; }
+    .card-dot.violet { background: #a78bfa; }
+    .card h3 { font-size: 12px; color: #f8fafc; }
+    .card ul { list-style: none; font-size: 10.5px; color: #cbd5e1; }
+    .card li { margin-bottom: 6px; }
+    .footer {
+      font-size: 10px; color: #64748b;
+      display: flex; justify-content: space-between;
+      border-top: 1px solid #1e293b; padding-top: 12px;
+    }
+  </style>
+</head>
+<body>
+  <div class="container">
+    <div class="header">
+      <div>
+        <div class="title-row">
+          <div class="pulse"></div>
+          <h1>Machine Performance Monitoring Assistant (svc-04-runbook-ai)</h1>
+        </div>
+        <div class="subtitle">
+          GCP Project: ai-sdlc-demo-517710 | Region: asia-southeast1 | Hybrid Dual-Runtime (cloud_run + agent_runtime) | Pattern 1B Direct IAP + SAIF 2.0
+        </div>
+      </div>
+      <div class="badge">WAF-01..06 &amp; SAIF-2.0 COMPLIANT</div>
+    </div>
+
+    <div class="diagram-card">
+      <svg viewBox="0 0 1240 690" xmlns="http://www.w3.org/2000/svg">
+        <defs>
+          <pattern id="grid" width="40" height="40" patternUnits="userSpaceOnUse">
+            <path d="M 40 0 L 0 0 0 40" fill="none" stroke="#1e293b" stroke-width="0.5" />
+          </pattern>
+          <marker id="arrow-cyan" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#22d3ee" />
+          </marker>
+          <marker id="arrow-emerald" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#34d399" />
+          </marker>
+          <marker id="arrow-amber" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#fbbf24" />
+          </marker>
+          <marker id="arrow-violet" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#a78bfa" />
+          </marker>
+          <marker id="arrow-rose" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#fb7185" />
+          </marker>
+          <marker id="arrow-orange" viewBox="0 0 10 10" refX="9" refY="5" markerWidth="6" markerHeight="6" orient="auto">
+            <path d="M 0 0 L 10 5 L 0 10 z" fill="#fb923c" />
+          </marker>
+        </defs>
+
+        <!-- Background Grid -->
+        <rect width="1240" height="690" fill="#020617" />
+        <rect width="1240" height="690" fill="url(#grid)" />
+
+        <!-- Outer Security Perimeter (asia-southeast1 | CMEK + IAM Zero Trust) -->
+        <rect x="200" y="20" width="1020" height="575" rx="14" fill="none" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="10,5" />
+        <text x="216" y="40" fill="#fb7185" font-size="10" font-weight="700">GCP PROJECT: ai-sdlc-demo-517710 | REGION: asia-southeast1 | ZERO-TRUST IAM &amp; CLOUD KMS (CMEK)</text>
+
+        <!-- Cloud Run Boundary -->
+        <rect x="220" y="60" width="270" height="340" rx="10" fill="none" stroke="#22d3ee" stroke-width="1.4" stroke-dasharray="6,4" />
+        <text x="234" y="80" fill="#22d3ee" font-size="10" font-weight="700">CLOUD RUN (cloud_run)</text>
+
+        <!-- Agent Runtime Boundary -->
+        <rect x="520" y="60" width="430" height="390" rx="12" fill="none" stroke="#fbbf24" stroke-width="1.5" stroke-dasharray="8,4" />
+        <text x="536" y="80" fill="#fbbf24" font-size="10" font-weight="700">GEMINI ENTERPRISE AGENT PLATFORM (agent_runtime)</text>
+
+        <!-- Data Plane Boundary -->
+        <rect x="975" y="60" width="225" height="390" rx="10" fill="none" stroke="#a78bfa" stroke-width="1.4" stroke-dasharray="6,4" />
+        <text x="990" y="80" fill="#a78bfa" font-size="10" font-weight="700">DATA &amp; KMS PLANE</text>
+
+        <!-- CI/CD & Ops Strip -->
+        <rect x="220" y="475" width="980" height="100" rx="10" fill="none" stroke="#fb923c" stroke-width="1.3" stroke-dasharray="6,4" />
+        <text x="236" y="495" fill="#fb923c" font-size="10" font-weight="700">DEVSECOPS, SUPPLY CHAIN &amp; OBSERVABILITY (WAF-01 / SAIF-MST)</text>
+
+        <!-- ARROWS (Drawn early for clean z-order) -->
+        <!-- Engineer -> IAP -->
+        <line x1="160" y1="135" x2="238" y2="135" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrow-rose)" />
+        <!-- IAP -> UI -->
+        <line x1="355" y1="165" x2="355" y2="198" stroke="#22d3ee" stroke-width="1.6" marker-end="url(#arrow-cyan)" />
+        <!-- UI -> FastAPI -->
+        <line x1="355" y1="262" x2="355" y2="298" stroke="#34d399" stroke-width="1.6" marker-end="url(#arrow-emerald)" />
+        <!-- FastAPI -> Point 1 Guardrail -->
+        <path d="M 470 325 L 505 325 L 505 135 L 538 135" fill="none" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="5,3" marker-end="url(#arrow-rose)" />
+        <!-- Point 1 -> Orchestrator -->
+        <line x1="735" y1="165" x2="735" y2="198" stroke="#fbbf24" stroke-width="1.6" marker-end="url(#arrow-amber)" />
+        <!-- Orchestrator -> Read Subagent -->
+        <path d="M 670 262 L 635 262 L 635 298" fill="none" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+        <!-- Orchestrator -> Action Subagent -->
+        <path d="M 800 262 L 835 262 L 835 298" fill="none" stroke="#fbbf24" stroke-width="1.5" marker-end="url(#arrow-amber)" />
+        <!-- Read Subagent -> Point 2 Indirect PIJ / Cloud SQL -->
+        <path d="M 725 330 L 992 245" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrow-violet)" />
+        <!-- Action Subagent -> HITL Gate -->
+        <line x1="835" y1="362" x2="835" y2="386" stroke="#fb7185" stroke-width="1.6" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+        <!-- HITL Gate -> Cloud SQL -->
+        <path d="M 935 415 L 965 415 L 965 260 L 992 260" fill="none" stroke="#fb7185" stroke-width="1.5" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+        <!-- FastAPI -> GCS Excel Bucket -->
+        <path d="M 470 355 L 505 355 L 505 462 L 965 462 L 965 135 L 992 135" fill="none" stroke="#a78bfa" stroke-width="1.5" marker-end="url(#arrow-violet)" />
+        <!-- GCS -> Cloud SQL -->
+        <line x1="1090" y1="168" x2="1090" y2="198" stroke="#a78bfa" stroke-width="1.6" marker-end="url(#arrow-violet)" />
+        <!-- KMS -> Cloud SQL -->
+        <line x1="1090" y1="322" x2="1090" y2="294" stroke="#fb7185" stroke-width="1.4" stroke-dasharray="4,3" marker-end="url(#arrow-rose)" />
+
+        <!-- COMPONENT BOXES (Double-Rect Masking: #0f172a opaque base + semantic rgba overlay) -->
+
+        <!-- Engineer Client -->
+        <rect x="20" y="102" width="140" height="66" rx="6" fill="#0f172a" />
+        <rect x="20" y="102" width="140" height="66" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5" />
+        <text x="90" y="126" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">Reliability Eng.</text>
+        <text x="90" y="142" text-anchor="middle" fill="#94a3b8" font-size="8.5">Excel (.xlsx) Upload</text>
+        <text x="90" y="155" text-anchor="middle" fill="#22d3ee" font-size="8">Workspace SSO / HITL</text>
+
+        <!-- Pattern 1B Direct IAP -->
+        <rect x="240" y="102" width="230" height="62" rx="6" fill="#0f172a" />
+        <rect x="240" y="102" width="230" height="62" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+        <text x="355" y="124" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">Pattern 1B: Direct IAP</text>
+        <text x="355" y="139" text-anchor="middle" fill="#fda4af" font-size="8.5">--iap | --no-allow-unauthenticated</text>
+        <text x="355" y="153" text-anchor="middle" fill="#94a3b8" font-size="8">JWT Verify + Zero allUsers (WAF-02)</text>
+
+        <!-- React/Vite Frontend -->
+        <rect x="240" y="200" width="230" height="62" rx="6" fill="#0f172a" />
+        <rect x="240" y="200" width="230" height="62" rx="6" fill="rgba(8, 51, 68, 0.4)" stroke="#22d3ee" stroke-width="1.5" />
+        <text x="355" y="222" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">React / Vite Web UI</text>
+        <text x="355" y="237" text-anchor="middle" fill="#94a3b8" font-size="8.5">Anomaly Dashboard + Runbook Chat</text>
+        <text x="355" y="251" text-anchor="middle" fill="#22d3ee" font-size="8">Safe Markdown + HITL Confirm Modal</text>
+
+        <!-- FastAPI Proxy & Excel Ingest -->
+        <rect x="240" y="300" width="230" height="82" rx="6" fill="#0f172a" />
+        <rect x="240" y="300" width="230" height="82" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+        <text x="355" y="322" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">FastAPI Proxy &amp; Ingest</text>
+        <text x="355" y="337" text-anchor="middle" fill="#6ee7b7" font-size="8.5">/health | /healthz | /api/v1/excel/ingest</text>
+        <text x="355" y="351" text-anchor="middle" fill="#94a3b8" font-size="8">SSE /chat/stream | /tickets/approve</text>
+        <text x="355" y="366" text-anchor="middle" fill="#94a3b8" font-size="8">Circuit Breaker + 503 Degraded (WAF-03)</text>
+
+        <!-- Point 1 & 3 Model Armor + DLP -->
+        <rect x="540" y="102" width="390" height="62" rx="6" fill="#0f172a" />
+        <rect x="540" y="102" width="390" height="62" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+        <text x="735" y="124" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">4-Point Model Armor + Cloud DLP (sdpSettings)</text>
+        <text x="735" y="139" text-anchor="middle" fill="#fda4af" font-size="8.5">before_agent/model (Direct PIJ) | after_tool (Indirect PIJ) | after_model (Scrub)</text>
+        <text x="735" y="153" text-anchor="middle" fill="#94a3b8" font-size="8">SAIF-PIJ &amp; SAIF-EDH Bidirectional Tokenization + URL Allowlist</text>
+
+        <!-- ADK Orchestrator -->
+        <rect x="580" y="200" width="310" height="62" rx="6" fill="#0f172a" />
+        <rect x="580" y="200" width="310" height="62" rx="6" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.5" />
+        <text x="735" y="222" text-anchor="middle" fill="#f8fafc" font-size="11" font-weight="700">ADK OrchestratorAgent</text>
+        <text x="735" y="237" text-anchor="middle" fill="#fde68a" font-size="8.5">Pinned gemini-2.5-flash-001 | MAX_STEPS=8</text>
+        <text x="735" y="251" text-anchor="middle" fill="#94a3b8" font-size="8">MECE Intents + OTHERS Rejection (SAIF-DMS)</text>
+
+        <!-- Read-Only Analyst Subagent -->
+        <rect x="540" y="300" width="185" height="64" rx="6" fill="#0f172a" />
+        <rect x="540" y="300" width="185" height="64" rx="6" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.5" />
+        <text x="632" y="321" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">ConditionAnalyst</text>
+        <text x="632" y="336" text-anchor="middle" fill="#fde68a" font-size="8">Read-Only SA | Pro-001</text>
+        <text x="632" y="350" text-anchor="middle" fill="#94a3b8" font-size="7.8">SQL Thresholds + RAG</text>
+
+        <!-- Bounded Action Subagent -->
+        <rect x="745" y="300" width="185" height="64" rx="6" fill="#0f172a" />
+        <rect x="745" y="300" width="185" height="64" rx="6" fill="rgba(120, 53, 15, 0.35)" stroke="#fbbf24" stroke-width="1.5" />
+        <text x="837" y="321" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">TicketActionSubagent</text>
+        <text x="837" y="336" text-anchor="middle" fill="#fde68a" font-size="8">Bounded SA | Rate Cap</text>
+        <text x="837" y="350" text-anchor="middle" fill="#94a3b8" font-size="7.8">X-Idempotency-Key</text>
+
+        <!-- Externalized HITL Gate -->
+        <rect x="745" y="388" width="185" height="48" rx="6" fill="#0f172a" />
+        <rect x="745" y="388" width="185" height="48" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+        <text x="837" y="408" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">Externalized HITL Gate</text>
+        <text x="837" y="423" text-anchor="middle" fill="#fda4af" font-size="8">RequestInput (SAIF-RAC)</text>
+
+        <!-- Managed Sessions / Context Cache -->
+        <rect x="540" y="388" width="185" height="48" rx="6" fill="#0f172a" />
+        <rect x="540" y="388" width="185" height="48" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5" />
+        <text x="632" y="408" text-anchor="middle" fill="#f8fafc" font-size="10" font-weight="700">Managed Sessions</text>
+        <text x="632" y="423" text-anchor="middle" fill="#c4b5fd" font-size="8">agentengine:// + Cache</text>
+
+        <!-- Cloud Storage Excel Staging -->
+        <rect x="995" y="102" width="190" height="66" rx="6" fill="#0f172a" />
+        <rect x="995" y="102" width="190" height="66" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5" />
+        <text x="1090" y="124" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">Cloud Storage (CMEK)</text>
+        <text x="1090" y="139" text-anchor="middle" fill="#c4b5fd" font-size="8">Staged Excel (.xlsx)</text>
+        <text x="1090" y="153" text-anchor="middle" fill="#94a3b8" font-size="7.8">90-Day TTL (WAF-06)</text>
+
+        <!-- Cloud SQL PostgreSQL + pgvector -->
+        <rect x="995" y="200" width="190" height="92" rx="6" fill="#0f172a" />
+        <rect x="995" y="200" width="190" height="92" rx="6" fill="rgba(76, 29, 149, 0.4)" stroke="#a78bfa" stroke-width="1.5" />
+        <text x="1090" y="222" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">Cloud SQL Postgres</text>
+        <text x="1090" y="237" text-anchor="middle" fill="#c4b5fd" font-size="8">+ pgvector (Regional HA)</text>
+        <text x="1090" y="252" text-anchor="middle" fill="#94a3b8" font-size="7.8">telemetry_readings</text>
+        <text x="1090" y="265" text-anchor="middle" fill="#94a3b8" font-size="7.8">anomaly_thresholds</text>
+        <text x="1090" y="278" text-anchor="middle" fill="#94a3b8" font-size="7.8">runbook_steps + tickets</text>
+
+        <!-- Cloud KMS & Secret Manager -->
+        <rect x="995" y="324" width="190" height="62" rx="6" fill="#0f172a" />
+        <rect x="995" y="324" width="190" height="62" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+        <text x="1090" y="346" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">Cloud KMS &amp; Secrets</text>
+        <text x="1090" y="361" text-anchor="middle" fill="#fda4af" font-size="8">CMEK Encryption Keys</text>
+        <text x="1090" y="375" text-anchor="middle" fill="#94a3b8" font-size="7.8">Zero Hardcoded Secrets</text>
+
+        <!-- Bottom Strip: Cloud Build, CodeMender, Infra Manager, Observability -->
+        <rect x="240" y="508" width="220" height="52" rx="6" fill="#0f172a" />
+        <rect x="240" y="508" width="220" height="52" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5" />
+        <text x="350" y="529" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">Cloud Build (SLSA L3)</text>
+        <text x="350" y="544" text-anchor="middle" fill="#fed7aa" font-size="8">VERIFIED | Unit+PBT+Eval</text>
+
+        <rect x="480" y="508" width="220" height="52" rx="6" fill="#0f172a" />
+        <rect x="480" y="508" width="220" height="52" rx="6" fill="rgba(136, 19, 55, 0.4)" stroke="#fb7185" stroke-width="1.5" />
+        <text x="590" y="529" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">CodeMender + BinAuthz</text>
+        <text x="590" y="544" text-anchor="middle" fill="#fda4af" font-size="8">cm find/verify/fix | SHA-256</text>
+
+        <rect x="720" y="508" width="220" height="52" rx="6" fill="#0f172a" />
+        <rect x="720" y="508" width="220" height="52" rx="6" fill="rgba(251, 146, 60, 0.3)" stroke="#fb923c" stroke-width="1.5" />
+        <text x="830" y="529" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">Infra Manager + Spanner</text>
+        <text x="830" y="544" text-anchor="middle" fill="#fed7aa" font-size="8">Terraform IaC | /v1/specs/sync</text>
+
+        <rect x="960" y="508" width="220" height="52" rx="6" fill="#0f172a" />
+        <rect x="960" y="508" width="220" height="52" rx="6" fill="rgba(6, 78, 59, 0.4)" stroke="#34d399" stroke-width="1.5" />
+        <text x="1070" y="529" text-anchor="middle" fill="#f8fafc" font-size="10.5" font-weight="700">CloudOps &amp; FinOps</text>
+        <text x="1070" y="544" text-anchor="middle" fill="#6ee7b7" font-size="8">OTel Trace | SLOs | Carbon BQ</text>
+
+        <!-- LEGEND (Placed strictly outside all boundaries: Y = 620, > 20px below Y=595) -->
+        <rect x="200" y="618" width="1020" height="50" rx="8" fill="#0f172a" stroke="#1e293b" stroke-width="1" />
+        <text x="220" y="647" fill="#94a3b8" font-size="9.5" font-weight="700">LEGEND:</text>
+        <rect x="280" y="636" width="14" height="14" rx="3" fill="rgba(8,51,68,0.4)" stroke="#22d3ee" stroke-width="1.4" />
+        <text x="302" y="647" fill="#cbd5e1" font-size="9">Frontend (cloud_run)</text>
+        <rect x="440" y="636" width="14" height="14" rx="3" fill="rgba(6,78,59,0.4)" stroke="#34d399" stroke-width="1.4" />
+        <text x="462" y="647" fill="#cbd5e1" font-size="9">API Proxy &amp; Ops</text>
+        <rect x="575" y="636" width="14" height="14" rx="3" fill="rgba(120,53,15,0.35)" stroke="#fbbf24" stroke-width="1.4" />
+        <text x="597" y="647" fill="#cbd5e1" font-size="9">ADK Agents (agent_runtime)</text>
+        <rect x="770" y="636" width="14" height="14" rx="3" fill="rgba(76,29,149,0.4)" stroke="#a78bfa" stroke-width="1.4" />
+        <text x="792" y="647" fill="#cbd5e1" font-size="9">Excel / Cloud SQL</text>
+        <rect x="910" y="636" width="14" height="14" rx="3" fill="rgba(136,19,55,0.4)" stroke="#fb7185" stroke-width="1.4" />
+        <text x="932" y="647" fill="#cbd5e1" font-size="9">SAIF / WAF Security</text>
+        <rect x="1065" y="636" width="14" height="14" rx="3" fill="rgba(251,146,60,0.3)" stroke="#fb923c" stroke-width="1.4" />
+        <text x="1087" y="647" fill="#cbd5e1" font-size="9">CI/CD &amp; IaC</text>
+      </svg>
+    </div>
+
+    <div class="cards">
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot cyan"></div>
+          <h3>Dual-Runtime &amp; Zero-Trust Edge</h3>
+        </div>
+        <ul>
+          <li>• Pattern 1B Direct Cloud Run IAP (--iap) with zero allUsers (WAF-02).</li>
+          <li>• Mandatory backend x-goog-iap-jwt-assertion verification + @caller_email binding.</li>
+          <li>• Stateless Cloud Run UI/API proxy decoupled from stateful ADK agent_runtime.</li>
+          <li>• Dual /health + /healthz probes with graceful 503 degraded mode (WAF-03 / GOV-R13).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot rose"></div>
+          <h3>SAIF 2.0 Hybrid Agent Defense</h3>
+        </div>
+        <ul>
+          <li>• 4-Point Model Armor + Cloud DLP (sdpSettings) across prompts, RAG, and outputs.</li>
+          <li>• Excel .xlsx sanitized via openpyxl(data_only=True) to block Indirect PIJ (SAIF-PIJ).</li>
+          <li>• Read-only ConditionAnalystSubagent isolated from bounded TicketActionSubagent.</li>
+          <li>• Externalized RequestInput HITL gate + X-Idempotency-Key for ticket writes (SAIF-RAC).</li>
+        </ul>
+      </div>
+      <div class="card">
+        <div class="card-header">
+          <div class="card-dot violet"></div>
+          <h3>Excel-Backed Data, FinOps &amp; GreenOps</h3>
+        </div>
+        <ul>
+          <li>• Raw .xlsx staged in CMEK-encrypted Cloud Storage with 90-day lifecycle TTL (WAF-06).</li>
+          <li>• Normalized telemetry + pgvector runbooks in co-located Cloud SQL (asia-southeast1).</li>
+          <li>• Deterministic SQL anomaly math + 1.000 grounded runbook citations.</li>
+          <li>• Non-prod scale-to-zero + Flash/Pro model routing + Context Caching (WAF-04).</li>
+        </ul>
+      </div>
+    </div>
+
+    <div class="footer">
+      <span>AI-SDLC Phase 1 Inception | KASIDOY/runbook-ai (feat/phase1-inception)</span>
+      <span>Policy Source: Cloud Spanner SdlcGraph (12 Active Policies) | 2026-12-18</span>
+    </div>
+  </div>
+</body>
+</html>
